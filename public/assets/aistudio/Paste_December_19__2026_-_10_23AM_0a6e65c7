@@ -1,0 +1,1124 @@
+Bro, this is where we need to be very deliberate. I want us to establish one master development instruction that Claude can follow without repeatedly changing things, breaking working features or introducing financial errors.
+
+I am making one principle the foundation of the entire project:
+
+### RULE NUMBER 1
+
+THE ACCOUNTING SYSTEM MUST ALWAYS RECONCILE AND BALANCE.
+
+No upgrade, new feature, interface change or database modification may compromise financial accuracy, transaction history, balances or reconciliation.
+
+I have consolidated the registration workflow, both prototypes, payment handling, receipts, advance payments, accommodation agreements, damages, holiday arrangements, accounting, security, interface design and testing into one master package.
+
+This is intended to be the controlling instruction for the project, not another request to make superficial changes.
+
+### TENACITY HOSTEL: Master application development specification
+
+# TENACITY HOSTEL MANAGEMENT AND ACCOUNTING SYSTEM
+## MASTER DEVELOPMENT AND QUALITY CONTROL INSTRUCTIONS
+
+### 1. PROJECT OBJECTIVE
+
+We are developing a professional, secure, reliable and fully functional cloud-based application for TENACITY Hostel.
+
+This application is both:
+
+1. A hostel management system.
+2. A financial and accounting management system.
+
+The accounting system is the most critical component. Financial accuracy, reconciliation, transaction integrity and preservation of financial records take priority over convenience, appearance or speed of development.
+
+The application must be suitable for actual business operations and real financial transactions.
+
+Do not treat this as a static HTML demonstration. The intended final product must have a proper backend, database, authentication, financial transaction processing, audit records and backup facilities.
+
+### 2. EXISTING PROTOTYPES: PRESERVE AND COMBINE THEIR STRENGTHS
+
+There are two prototypes:
+
+- Claude's prototype, which contains useful working functionality.
+- ChatGPT's prototype, which has a more mature, organised and professional interface.
+
+Do not discard either prototype without inspecting it.
+
+Use the ChatGPT prototype as the primary visual and interface design direction, while retaining useful working functionality from Claude's prototype.
+
+Important Claude functionality to preserve:
+- Payments submitted by residents appear in the administrator portal.
+- Administrator can verify and approve submitted payments.
+- Damage charges generate a notification or warning popup in the resident portal.
+- Residents can choose to pay damage charges immediately or later.
+- Existing useful payment, receipt, student, room and management functionality.
+
+Before making changes:
+1. Inspect both complete prototypes.
+2. Inventory all existing features and buttons.
+3. Identify which functions genuinely work.
+4. Identify incomplete, broken or simulated functions.
+5. Preserve original copies.
+6. Document what will be retained, modified or replaced.
+
+Do not remove existing functionality simply because the interface is being redesigned.
+
+### 3. DESIGN AND INTERFACE
+
+Adopt the more organised and professional ChatGPT prototype interface as the main visual reference.
+
+Brand:
+- Official name: TENACITY Hostel.
+- Brand shorthand: TNCTY.
+- Slogan: A New Horizon in Premium Quality.
+
+Colour distribution:
+- 60% white.
+- 25% teal.
+- 15% gold.
+
+Suggested colours:
+- White: #FFFFFF.
+- Teal: #17665E.
+- Muted gold: #C6A15B.
+
+Keep the TNCTY emblem in its original colours. Do not automatically recolour the logo to match the application palette.
+
+Design requirements:
+- Clean, mature and professional.
+- Bright white workspace.
+- Organised navigation and consistent page layouts.
+- Clear financial figures and readable tables.
+- Restrained use of gold.
+- No unnecessary decorative graphics.
+- No oversized dashboard elements.
+- Responsive desktop, tablet and mobile layouts.
+
+Use separate, clearly labelled action buttons for different financial operations. Do not put unrelated operations under one generic payment button.
+
+The administrator portal and resident portal must have different interfaces and permissions.
+
+### 4. ACCOUNTING INTEGRITY: THE HIGHEST PRIORITY
+
+This section overrides conflicting implementation shortcuts elsewhere in the project.
+
+The accounting system must be designed around a reliable transaction ledger.
+
+Do not calculate financial balances independently in different screens using unrelated formulas.
+
+Use one authoritative financial data model and consistent server-side calculations.
+
+#### 4.1 Ledger architecture
+
+Implement:
+- A chart of accounts.
+- A transaction ledger.
+- Double-entry journal accounting.
+- Journal entries and journal lines.
+- Payment records.
+- Accommodation charges and receivables.
+- Expenses.
+- Refunds.
+- Damage recoveries.
+- Refundable deposits and deposit liabilities.
+- Advance payment balances and allocations.
+- Corrections and reversals.
+- Reconciliation records.
+
+Every posted financial transaction must produce balanced journal entries.
+
+For every journal entry:
+
+Total debits = Total credits.
+
+A transaction must either post completely or not post at all.
+
+Use database transactions to ensure payment approval, receipt generation, ledger posting and balance updates are atomic.
+
+Do not allow a successful payment approval with a failed ledger update or missing receipt.
+
+#### 4.2 Accounting invariants
+
+These conditions must always hold:
+
+- Every posted journal entry balances.
+- Every approved payment is accounted for exactly once.
+- Every payment allocation is supported by an actual payment.
+- Total allocations cannot exceed the amount received.
+- A resident's outstanding balance cannot become negative simply because a payment was entered.
+- Refunds cannot exceed the refundable amount available.
+- Deposit receipts are not classified as accommodation income.
+- A damage payment does not reduce accommodation debt.
+- Pending payments are not recognised as received or approved income.
+- Reversed transactions retain their original audit history.
+- No financial transaction can disappear through deletion of a resident or room.
+- The ledger, payment register, receipts, resident statements and accounting reports must reconcile.
+
+If any invariant fails, prevent posting and report the problem clearly.
+
+#### 4.3 Correct balance calculation
+
+Use:
+
+Outstanding accommodation balance = Valid accommodation charges - Approved accommodation payments allocated to those charges - Valid credits.
+
+Example:
+
+Accommodation charge: MK500,000.
+Approved payment: MK200,000.
+Outstanding balance: MK300,000.
+
+The system must show:
+
+- Amount received: MK200,000.
+- Amount outstanding: MK300,000.
+
+It must not show the payment as -MK200,000 in a way that confuses money received with the remaining debt.
+
+Clearly distinguish debit, credit, payment received, charge and outstanding balance.
+
+Do not fix negative amounts by simply changing a display sign. Investigate the underlying transaction logic.
+
+#### 4.4 Financial corrections
+
+Never permanently delete an approved financial transaction.
+
+If a payment is entered incorrectly:
+- Record a reversal or correction.
+- Preserve the original transaction.
+- Record the reason.
+- Record the administrator responsible.
+- Record the date and time.
+- Post the correcting journal entry.
+- Maintain an auditable history.
+
+Do not permit silent editing of historical financial records.
+
+### 5. FINANCIAL RECONCILIATION
+
+Create an administrator reconciliation function.
+
+The administrator should be able to reconcile:
+
+1. Payment records against the transaction ledger.
+2. Receipt records against approved payments.
+3. Resident balances against charges and allocations.
+4. Income against ledger postings.
+5. Expenses against expense payments.
+6. Refundable deposits against deposit liabilities.
+7. Advance payments against unallocated balances and future charge allocations.
+8. Cash and bank/mobile money records against recorded receipts.
+
+Provide:
+- Reconciliation date and reporting period.
+- Opening balances.
+- Total debits and credits.
+- Closing balances.
+- Unmatched transactions.
+- Duplicate transaction warnings.
+- Discrepancy amounts.
+- Reconciliation status.
+- Administrator responsible.
+- Notes and resolution history.
+
+Do not allow an administrator to mark a reconciliation complete while material unexplained discrepancies remain.
+
+A reconciliation failure must be visible and must never be hidden by adjusting dashboard figures.
+
+### 6. FEE CONFIGURATION MUST PRECEDE ADMISSION
+
+The administrator must configure the relevant accommodation fee before admitting or assigning accommodation to a resident.
+
+Support:
+- Semester accommodation rates.
+- Monthly accommodation rates.
+- Special negotiated accommodation rates.
+- Effective dates.
+- Academic period or semester.
+- Applicable agreement conditions.
+
+The system must prevent admission if no applicable fee has been configured.
+
+Keep historical fee versions.
+
+Changing a new semester's rate must not silently change existing agreements.
+
+### 7. ACCOMMODATION AGREEMENTS
+
+Support three categories of arrangements.
+
+#### 7.1 Semester-based agreements
+
+The resident agrees to a fixed total semester fee.
+
+Payment options:
+- Full payment upfront.
+- Two instalments: first at semester commencement and second after two months.
+- Monthly instalments over an agreed schedule.
+
+Rules:
+- Preserve the fixed agreed semester fee.
+- Calculate the outstanding balance from approved allocations.
+- Determine defaulter status from instalments actually due and unpaid.
+- Do not classify every resident with a remaining semester balance as a defaulter.
+- Semester extensions must not automatically increase the agreed semester fee or create extra instalments.
+- Preserve the original payment schedule.
+
+#### 7.2 Strictly monthly agreements
+
+The resident pays for accommodation monthly.
+
+Rules:
+- No semester grand total.
+- Every month started is charged in full.
+- No daily pro-rating.
+- No automatic partial-month refund.
+- At least one month's notice before departure.
+- Record the notice date and intended departure date.
+- Continue applicable charges during the contractual notice or occupancy period.
+
+The system must not confuse monthly agreements with semester instalment arrangements.
+
+#### 7.3 Special agreements
+
+Allow administrator-authorised negotiated rates and payment schedules.
+
+Record:
+- Agreed amount.
+- Applicable period.
+- Payment arrangement.
+- Effective dates.
+- Reason for special arrangement.
+- Authorising administrator.
+
+Do not corrupt standard fee settings when creating a special agreement.
+
+### 8. ADVANCE PAYMENTS
+
+Provide a separate, clearly labelled Advance Payment action.
+
+Residents may pay accommodation charges before the relevant month or semester begins.
+
+For example, a resident can pay in December for January accommodation.
+
+The system must distinguish:
+
+- Transaction date: when money was received.
+- Accommodation period: what the money covers.
+- Amount received.
+- Amount allocated.
+- Unallocated advance balance.
+
+For a resident paying MK600,000 for three months at MK200,000 per month:
+
+January: MK200,000 allocated.
+February: MK200,000 allocated.
+March: MK200,000 allocated.
+
+The system must not charge the resident again for those covered periods.
+
+Allow partial payment and multiple-month advance payment where the agreement permits it.
+
+Advance payments must appear in payment history and receipts and must reconcile with the ledger.
+
+Do not recognise the same payment twice.
+
+### 9. PAYMENT MANAGEMENT
+
+Use separate administrator actions:
+
+1. Receive Accommodation Payment.
+2. Verify Resident-Submitted Payment.
+3. Pay Damage Charge.
+4. Record Advance Payment.
+5. Record Refund.
+6. Record Payment Reversal or Correction.
+
+Every payment record should include:
+- Resident.
+- Amount.
+- Payment date.
+- Payment method.
+- Transaction reference where applicable.
+- Purpose.
+- Accommodation period covered.
+- Allocation details.
+- Status.
+- Administrator or resident who initiated the record.
+
+Payment methods should support cash, bank transfer, mobile money and other administrator-configured methods.
+
+#### Resident-submitted payments
+
+When a resident submits payment proof:
+- Create a pending verification record.
+- Show it in the administrator's pending payment list.
+- Do not reduce outstanding debt until approved.
+- Do not count it as approved income.
+- Notify the resident of approval or rejection.
+- Preserve rejected submissions and reasons.
+
+#### Administrator-recorded payments
+
+When the administrator confirms money was actually received:
+- Record the payment.
+- Approve it through the authorised workflow.
+- Post the ledger transaction.
+- Generate the official receipt.
+- Update the resident portal.
+
+Prevent duplicate payments and duplicate approval.
+
+### 10. RECEIPTS
+
+Every approved payment must generate an official receipt.
+
+Receipt heading:
+
+TENACITY Hostel
+A New Horizon in Premium Quality
+
+Include:
+- Unique receipt number.
+- Resident name.
+- Room number.
+- Date payment was received.
+- Accommodation period covered.
+- Amount received.
+- Payment method.
+- Transaction reference.
+- Payment purpose.
+- Remaining relevant balance, where applicable.
+
+For monthly accommodation, explicitly show the month and year covered.
+
+Example:
+
+Payment date: 19 December 2026.
+Accommodation period: January 2027.
+Amount received: MK200,000.
+
+For advance payments covering multiple months, list each month and the amount allocated.
+
+Damage receipts must be labelled as damage payments and must show the damage balance separately.
+
+Receipts should be printable and downloadable as PDF.
+
+Provide convenient email and WhatsApp sharing where configured.
+
+Do not claim automatic PDF delivery through WhatsApp unless the integration genuinely supports it.
+
+Receipt numbers must be unique and never reused.
+
+### 11. DAMAGE MANAGEMENT
+
+Administrator can record:
+- Resident.
+- Damage description.
+- Date.
+- Amount.
+- Supporting evidence.
+- Payment status.
+
+Resident portal must display a damage notification.
+
+Preserve Claude's useful warning popup:
+- Resident can choose Pay Now.
+- Resident can choose Pay Later.
+
+Use a separate Pay Damage Charge action.
+
+Damage charges and payments must have their own ledger classification.
+
+Example:
+
+Accommodation outstanding: MK250,000.
+Damage charge: MK35,000.
+
+If the resident pays MK35,000 for damage:
+- Damage outstanding becomes zero.
+- Accommodation outstanding remains MK250,000.
+
+Do not allow damage payments to reduce accommodation balances.
+
+### 12. ACCOUNTING MODULE
+
+Create a professional accounting dashboard with these main figures:
+
+1. Expected Income.
+2. Actual Income/Collections.
+3. Expenses.
+4. Net Cash Position.
+
+Also display:
+- Outstanding accommodation receivables.
+- Advance payments.
+- Refundable deposits held.
+- Unpaid damage charges.
+- Pending payment verification.
+
+Definitions:
+
+Expected income: accommodation charges expected during the selected period.
+
+Actual income/collections: approved money actually received, presented according to its correct accounting classification.
+
+Expenses: recorded expenditure paid.
+
+Net cash position: actual cash and bank/mobile money collections less recorded cash expenses, with transfers and non-cash adjustments treated appropriately.
+
+Do not confuse net cash position with accounting profit.
+
+Maintain separate reporting for:
+- Cash received during the period.
+- Accommodation revenue or charges relating to the period.
+- Outstanding receivables.
+- Unallocated advance payments.
+- Deposit liabilities.
+
+Reports:
+- Daily.
+- Monthly.
+- Semester.
+- Yearly.
+- Custom date range.
+
+Monthly reporting follows calendar months, from the first to the last day.
+
+Provide detailed transaction listings, printable reports and downloadable exports.
+
+Income categories should distinguish:
+- Accommodation.
+- Damage recoveries.
+- Holiday accommodation.
+- Supplementary examination accommodation.
+- Other special accommodation.
+
+### 13. EXPENSE MANAGEMENT
+
+Allow the administrator to record:
+- Date.
+- Description.
+- Category.
+- Amount.
+- Payment method.
+- Reference.
+- Supporting attachment.
+- Person recording the expense.
+
+Separate recorded expenses from unpaid bills or obligations.
+
+Only expenses actually paid should reduce the net cash position.
+
+Support expense correction and audit history.
+
+### 14. HOLIDAY ARRANGEMENTS
+
+This should be a dedicated section inside Accounting, not a full student profile or ordinary resident account.
+
+One register should support:
+- Holiday accommodation.
+- Supplementary examination accommodation.
+- Other short stays.
+
+Fields:
+- Full name.
+- Phone number.
+- Identity document type and number.
+- Arrangement type.
+- Arrival and departure dates.
+- Room.
+- Charging method.
+- Agreed amount.
+- Payment details.
+- Security deposit.
+- Check-in and check-out.
+
+Support fixed amount, daily, weekly, monthly and negotiated charging.
+
+A security deposit is mandatory by default. The administrator may waive it only with a recorded reason.
+
+Use the normal room register and room capacity to prevent overlapping allocations.
+
+Do not count short-stay occupants as ordinary student residents.
+
+#### Deposit accounting
+
+A refundable security deposit is a liability, not income.
+
+Example:
+Accommodation: MK60,000.
+Deposit: MK20,000.
+Total received: MK80,000.
+
+If no damage occurs:
+- Accommodation income: MK60,000.
+- Deposit liability: MK20,000.
+- Deposit refund: MK20,000.
+
+If verified damage is MK8,000:
+- Record the damage deduction with supporting evidence.
+- Record MK8,000 as damage recovery according to the applicable accounting treatment.
+- Refund MK12,000.
+- Retain the audit trail.
+
+Require checkout inspection before final deposit settlement.
+
+### 15. RESIDENT REGISTRATION: RESIDENT INITIATES THE PROCESS
+
+IMPORTANT: Do not make the administrator the ordinary person who creates resident accounts.
+
+The applicant initiates their own registration through a public registration page.
+
+Registration stages:
+
+1. Personal Information.
+2. Contact Details and Verification.
+3. Student or Non-student Information.
+4. Identity Verification.
+5. Sponsor and Next of Kin.
+6. Review and Submit.
+
+Collect:
+- Full name.
+- Date of birth where required.
+- Contact information.
+- Email.
+- WhatsApp-capable phone number.
+- Address.
+- Resident category: Student or Non-student.
+
+For students:
+- Institution.
+- Programme.
+- Education level.
+- Year or stage of study.
+- Student registration number where available.
+- Student ID upload where available.
+
+Education levels should include certificate, diploma, undergraduate, postgraduate diploma, master's, doctoral/PhD and other.
+
+Study stages should include Year 1, Year 2, Year 3, Year 4+, Research/Thesis Stage and Other.
+
+For non-students:
+- Collect the relevant personal and identity details without requiring academic information.
+
+Identity documents:
+- Student ID.
+- National ID.
+- Passport.
+- Driver's licence.
+
+A student without a student ID must be able to submit another accepted identity document.
+
+Non-student applicants must provide an accepted identity document.
+
+Keep identity documents in private, access-controlled storage.
+
+### 16. EMAIL AND WHATSAPP VERIFICATION
+
+The applicant must provide both an email address and WhatsApp number.
+
+Both contact channels must be independently verified.
+
+Use genuine OTP delivery:
+- Email OTP.
+- WhatsApp OTP.
+
+OTP requirements:
+- Expiry.
+- Attempt limits.
+- Rate limiting.
+- Secure storage of OTP hashes where practical.
+- Invalidation after successful use.
+- No OTPs in logs.
+
+Applicant selects a preferred channel for account activation and ordinary account communications.
+
+Do not simulate WhatsApp delivery. A working WhatsApp Business/API integration is required before claiming this feature is operational.
+
+### 17. APPLICATION APPROVAL AND ADMISSION
+
+Registration and accommodation admission are separate processes.
+
+Application statuses:
+- Draft.
+- Submitted.
+- Under Review.
+- Additional Information Required.
+- Approved.
+- Rejected.
+- Account Activation Pending.
+- Active.
+
+Administrator can:
+- Review application details.
+- Review identity documents.
+- Request additional information.
+- Approve or reject with a reason.
+- Complete accommodation admission.
+- Select agreement and fee.
+- Assign a room.
+- Confirm admission date and conditions.
+
+Only admitted residents count as actual occupants.
+
+Do not require the administrator to manually recreate an applicant's details as a new resident record.
+
+After registration approval and completed admission, activate the resident account.
+
+### 18. ACCOUNT ACTIVATION AND PASSWORD SECURITY
+
+After admission, send the account activation notification through the applicant's preferred verified channel.
+
+Prefer a secure single-use activation link or credential.
+
+If a temporary password is used:
+- Generate it securely.
+- Send it only through the selected verified channel.
+- Require the resident to change it immediately.
+- Never permanently store readable passwords.
+- Never allow administrators to view resident passwords.
+
+Provide:
+- Change Password.
+- Forgot Password.
+- Secure Account Recovery.
+
+#### Forgot password
+
+The resident enters their registered email and WhatsApp number.
+
+Match both to the same account.
+
+Send independent OTPs to both channels.
+
+Both must be verified before password reset.
+
+After reset:
+- Invalidate applicable existing sessions and recovery tokens.
+- Notify both verified channels.
+- Record the security event.
+
+If the resident has lost access to a channel, provide administrator-assisted recovery after identity verification and audit logging.
+
+Do not disclose whether an account exists through public recovery error messages.
+
+### 19. SPONSOR AND NEXT OF KIN
+
+Keep these as separate sections.
+
+Sponsor:
+- Full name.
+- Relationship.
+- Phone.
+- Alternative phone.
+- Email.
+- Funding source.
+- Sponsoring organisation where applicable.
+
+Next of kin:
+- Full name.
+- Relationship.
+- Primary and alternative phone.
+- Optional email.
+- Confirmation of permission to share the information.
+
+A sponsor is not automatically legally liable for all charges.
+
+Next of kin must not automatically receive financial or private account access.
+
+### 20. ROOM MANAGEMENT
+
+Maintain a room-by-room register.
+
+Display:
+- Room number.
+- Capacity.
+- Occupants.
+- Occupied spaces.
+- Available spaces.
+- Status: Vacant, Partially Occupied or Full.
+
+Prevent over-allocation.
+
+Update occupancy when residents are admitted, moved or depart.
+
+Provisional reservations must not be counted as actual occupants.
+
+Holiday occupants use the same physical room capacity, with date-based allocations.
+
+Prevent overlapping use of the same space.
+
+### 21. RESIDENT PORTAL
+
+Provide:
+- Home.
+- My Accommodation.
+- My Payments.
+- Damage Notifications.
+- Receipts.
+- Notifications.
+- My Profile.
+- Hostel Rules and Terms.
+- Notice of Departure.
+
+Residents can:
+- View their accommodation charges.
+- View payment history.
+- Submit payment evidence.
+- View approved payments.
+- Download receipts.
+- View damage charges.
+- Pay damage charges.
+- View advance payments and periods covered.
+- Submit departure notices.
+- Update permitted personal details.
+
+Residents must not:
+- Change approved accommodation fees.
+- Approve their own payments.
+- Change financial balances.
+- Change room allocations.
+- Access another resident's account.
+- Access administrator reports.
+
+### 22. HOSTEL RULES AND TERMS
+
+Administrator can publish and update hostel rules and accommodation terms.
+
+Residents must accept the applicable version.
+
+Record:
+- Resident.
+- Version.
+- Acceptance timestamp.
+
+Keep previous versions.
+
+Material changes should require renewed acceptance.
+
+### 23. NOTIFICATIONS AND COMMUNICATION
+
+Support automated email notifications for:
+- Registration updates.
+- Admission confirmations.
+- Account activation.
+- Payment reminders.
+- Payment approvals and rejections.
+- Receipts.
+- Damage charges.
+- Announcements.
+- Password and security events.
+
+Allow administrator configuration of notification templates and event settings.
+
+Only send private information to verified channels.
+
+WhatsApp automation requires an actual configured service.
+
+Initially, manual WhatsApp sharing may be used where automatic integration is not yet available.
+
+### 24. ADMINISTRATOR DASHBOARD
+
+Arrange dashboard cards in this order:
+
+1. Pending Payments.
+2. Defaulters.
+3. Outstanding Damages.
+4. Total Students/Residents.
+5. Room Occupancy.
+6. Income/Collections.
+
+Cards should open their relevant detailed lists.
+
+Clearly distinguish:
+- Pending payment proof.
+- Approved payments.
+- Actual defaulters.
+- Residents with balances not yet due.
+- Outstanding damages.
+- Advance payments.
+
+Do not inflate income figures with pending payments or refundable deposits.
+
+### 25. SECURITY AND USER ACCESS
+
+Initially, provide a sole administrator account with full authorised control.
+
+Implement:
+- Role-based access control.
+- Secure password hashing.
+- Server-side validation.
+- Secure sessions.
+- Rate limiting.
+- Brute-force protection.
+- Private document storage.
+- HTTPS.
+- Secure secrets management.
+- Audit logging.
+
+Administrator can suspend or revoke resident access without deleting their financial history.
+
+Suspended residents must not gain access to the portal, but their financial records must remain intact.
+
+Record important administrator actions, including:
+- Financial approvals.
+- Fee changes.
+- Admission changes.
+- Room changes.
+- Reversals.
+- Refunds.
+- Account suspensions.
+- Recovery operations.
+- Contact detail changes.
+
+### 26. TECHNICAL ARCHITECTURE
+
+Build towards a proper production architecture:
+
+- Frontend: React and TypeScript.
+- Backend: Node.js and TypeScript.
+- Database: PostgreSQL.
+- API: structured REST API.
+- Private object storage for identity documents and payment evidence.
+- Server-managed authentication.
+- Database migrations.
+- Automated testing.
+- Independent database backups.
+
+Keep the architecture portable across hosting providers.
+
+Do not make the application dependent on one hosting company's proprietary database or storage implementation without a documented migration path.
+
+Separate staging and production environments.
+
+Never use production resident records in development or testing.
+
+### 27. BACKUPS AND RECOVERY
+
+Implement:
+- Daily independent database backups.
+- Weekly full backups.
+- Periodic encrypted independent downloads.
+- Documented restore procedures.
+- Restore testing.
+- Backup status monitoring.
+
+A backup is not considered reliable until restoration has been successfully tested.
+
+The database and backup process must not depend entirely on the continued availability of one hosting provider.
+
+Provide a complete source-code package and deployment documentation.
+
+### 28. BUTTON AND FUNCTIONALITY REQUIREMENTS
+
+Every visible button, link, menu item, form action and interactive control must perform its advertised function.
+
+Do not leave:
+- Decorative buttons pretending to work.
+- Empty navigation links.
+- Placeholder payment buttons.
+- Fake save confirmations.
+- Simulated approval actions.
+- Non-functional download or print controls.
+- Buttons that only change appearance without performing the actual operation.
+
+For every button, establish:
+
+1. What action it performs.
+2. What permissions are required.
+3. What information it needs.
+4. What validation applies.
+5. What database change occurs.
+6. What success message appears.
+7. What error message appears if it fails.
+8. What audit entry is created where appropriate.
+
+Disable actions during processing to prevent duplicate submissions.
+
+Provide clear loading, success and failure states.
+
+Do not display a success message until the backend confirms success.
+
+If an integration is not configured, clearly label it as unavailable rather than pretending it works.
+
+### 29. FINANCIAL TESTING: MANDATORY BEFORE USE
+
+Create automated and manual acceptance tests.
+
+At minimum, test:
+
+1. Full semester payment.
+2. Two-instalment agreement.
+3. Monthly semester instalments.
+4. Semester extension without extra fees.
+5. Strictly monthly accommodation.
+6. Full-month charging.
+7. Departure notice.
+8. Pending payment proof.
+9. Payment approval.
+10. Duplicate payment prevention.
+11. Receipt generation.
+12. Payment reversal.
+13. Partial payment.
+14. Advance payment for one month.
+15. Advance payment for several months.
+16. Payment made before the accommodation month.
+17. Correct month shown on receipts.
+18. Correct payment allocation.
+19. Damage charge.
+20. Separate damage payment.
+21. Holiday accommodation charge.
+22. Deposit received as liability.
+23. Deposit refund.
+24. Deposit waiver with reason.
+25. Damage deduction from deposit.
+26. Holiday room allocation.
+27. Overlapping room allocation prevention.
+28. Monthly accounting report.
+29. Semester accounting report.
+30. Yearly accounting report.
+31. Custom date-range report.
+32. Opening and closing balance reconciliation.
+33. Balanced journal entries.
+34. Admin and resident permissions.
+35. Suspended account history preservation.
+36. Backup restoration.
+37. Concurrent payment approvals.
+38. Malawi timezone handling.
+39. Financial reconciliation.
+40. Registration and independent email/WhatsApp verification.
+41. Application review and admission.
+42. Secure account activation.
+43. Two-channel password recovery.
+44. Lost-channel administrator-assisted recovery.
+45. Contact detail change and audit history.
+
+Use known test scenarios with expected results.
+
+A test passes only when actual database records, ledger entries, receipts, resident balances and accounting reports agree.
+
+### 30. SAFEGUARD EVERY FUTURE UPGRADE
+
+This is a permanent development rule.
+
+Before every upgrade:
+
+1. Preserve the current working version.
+2. Back up the database.
+3. Review the proposed changes.
+4. Identify whether financial calculations or database tables are affected.
+5. Prepare and review database migrations.
+6. Run existing financial regression tests.
+7. Run the reconciliation checks.
+8. Test affected administrator and resident functions.
+9. Confirm all previously working buttons still work.
+10. Confirm financial records and balances remain unchanged unless the upgrade is explicitly intended to change them.
+11. Deploy only after the tests pass.
+12. Document the upgrade and rollback procedure.
+
+Never replace the only working version.
+
+Never run an untested financial migration directly against production.
+
+Never sacrifice accounting accuracy to simplify the interface or accelerate development.
+
+If a change causes reconciliation failure, stop the upgrade and investigate before proceeding.
+
+### 31. DELIVERABLES
+
+The completed project must include:
+
+- Complete frontend source code.
+- Complete backend source code.
+- Database schema.
+- Database migrations.
+- Authentication and permissions implementation.
+- Financial ledger and accounting implementation.
+- API documentation.
+- Environment configuration template without secrets.
+- Installation instructions.
+- Deployment guide.
+- Backup and restoration guide.
+- Automated tests.
+- Financial reconciliation test results.
+- Administrator user guide.
+- Resident user guide.
+- Complete source-code ZIP package.
+
+The source-code package must be sufficient for another competent developer to maintain and deploy the system.
+
+Remember that source code and the live database are separate deliverables. A source-code ZIP does not automatically contain live resident records or transaction history.
+
+### 32. DEVELOPMENT WORKFLOW
+
+Work in controlled phases:
+
+PHASE 1: Inspect and preserve both prototypes.
+
+PHASE 2: Audit existing financial calculations and identify the cause of the negative-payment problem.
+
+PHASE 3: Establish the authoritative financial data model, chart of accounts, ledger and reconciliation rules.
+
+PHASE 4: Implement and test the financial foundation.
+
+PHASE 5: Establish the database and backend architecture.
+
+PHASE 6: Rebuild the interface using the ChatGPT prototype as the primary visual reference.
+
+PHASE 7: Implement administrator management and fee configuration.
+
+PHASE 8: Implement resident registration, verification, approval and admission.
+
+PHASE 9: Implement resident portal and payment synchronisation.
+
+PHASE 10: Implement receipts, advance payments, damages and accounting reports.
+
+PHASE 11: Implement holiday arrangements and deposits.
+
+PHASE 12: Implement notifications, security and backups.
+
+PHASE 13: Perform complete functionality, financial and security testing.
+
+PHASE 14: Deploy only after critical acceptance tests pass.
+
+Do not rush through all phases in one uncontrolled rewrite.
+
+At the end of each phase, provide:
+- What was changed.
+- What was preserved.
+- What is now genuinely functional.
+- What remains incomplete.
+- Tests performed.
+- Test results.
+- Known risks.
+
+### FINAL NON-NEGOTIABLE INSTRUCTION
+
+TENACITY HOSTEL is being built to handle real residents and real money.
+
+The system must never invent financial success, conceal discrepancies, double-count payments, lose receipts, silently change balances or report unverified transactions as income.
+
+The administrator must be able to trust the numbers.
+
+The resident must be able to trust their payment history.
+
+Every receipt must agree with the transaction ledger.
+
+Every account balance must be explainable.
+
+Every posted journal entry must balance.
+
+Every upgrade must protect existing financial integrity.
+
+**ACCOUNTING MUST RECONCILE AND BALANCE. THIS RULE MUST NEVER BE COMPROMISED.**
+
+### How I want us to enforce this
+
+One additional safeguard: we should not ask Claude to implement this entire package through one massive uncontrolled rewrite. The document above is the master specification. We should use it as the reference while implementing and testing one phase at a time.
+
+The most important first exercise tomorrow is a financial audit of Claude's existing prototype. Before changing the interface, we need to find out exactly why a payment of MK200 is displaying as -200, whether the ledger and resident balance are correct, and whether the administrator and resident portals are reading the same transaction records.
+
+I also want us to establish a permanent release rule: no new version is accepted until the existing financial regression tests pass. That way, even when we add features later, we do not sacrifice accounting correctness.
+
+The goal is not simply to make every button clickable. It is to make every button perform the correct operation, with the correct permissions, correct database update and correct accounting consequences.
+
+We will build this as one dependable business system, not a collection of disconnected screens.

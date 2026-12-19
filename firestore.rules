@@ -1,0 +1,645 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net — deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Shared Primitives ----------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwnerEmail() {
+      return isVerified() && request.auth.token.email == 'm.phixy@gmail.com';
+    }
+
+    function isAdmin() {
+      return isOwnerEmail() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOptStr(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptNum(data, field) {
+      return !(field in data) || (data[field] is number && data[field] >= 0);
+    }
+
+    function isOptBool(data, field) {
+      return !(field in data) || (data[field] is bool);
+    }
+
+    function isOptMap(data, field, maxKeys) {
+      return !(field in data) || (data[field] is map && data[field].size() <= maxKeys);
+    }
+
+    function isOptList(data, field, maxLen) {
+      return !(field in data) || (data[field] is list && data[field].size() <= maxLen);
+    }
+
+    function isOptTheme(data, field) {
+      return !(field in data) || (
+        data[field] is map &&
+        data[field].keys().hasOnly(['mode', 'accent', 'secondary', 'sidebar', 'canvas', 'surface', 'presetId']) &&
+        (!('mode' in data[field]) || data[field].mode in ['light', 'dark']) &&
+        isOptStr(data[field], 'accent', 24) &&
+        isOptStr(data[field], 'secondary', 24) &&
+        isOptStr(data[field], 'sidebar', 24) &&
+        isOptStr(data[field], 'canvas', 24) &&
+        isOptStr(data[field], 'surface', 24) &&
+        isOptStr(data[field], 'presetId', 40)
+      );
+    }
+
+    function isOwnerData(data) {
+      return isVerified() && (
+        (('ownerUid' in data) && data.ownerUid == request.auth.uid) ||
+        (('ownerEmail' in data) && data.ownerEmail != '' && data.ownerEmail == request.auth.token.email) ||
+        (('email' in data) && data.email != '' && data.email == request.auth.token.email)
+      );
+    }
+
+    // ---------- Entity Validation Blueprints ----------
+    function isValidAdmin(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.createdAt is string && data.createdAt.size() <= 40 &&
+        isOptStr(data, 'displayName', 120);
+    }
+
+    // NOTE: Admin password hash (`ah`) is deliberately excluded from Firestore config
+    // so non-admin residents can safely read hostel name, rates, terms, and payment instructions.
+    function isValidConfig(data) {
+      return data.keys().hasAll(['name', 'shortName', 'cur', 'sem', 'start', 'end', 'sid', 'rS', 'rD', 'rM', 'termsV', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'name', 'shortName', 'slogan', 'location', 'cur', 'sem', 'start', 'end',
+          'sid', 'rS', 'rD', 'rM', 'rateEffectiveDate', 'cc', 'form', 'terms',
+          'termsV', 'termsPublishedAt', 'lead', 'rc', 'un', 'je', 'lastDl',
+          'paymentMethods', 'expenseCategories', 'paymentInstructions',
+          'receiptFooter', 'customSettings', 'adminName', 'adminPhoto', 'adminTheme', 'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.shortName is string && data.shortName.size() >= 1 && data.shortName.size() <= 24 &&
+        data.cur is string && data.cur.size() >= 1 && data.cur.size() <= 12 &&
+        data.sem is string && data.sem.size() >= 1 && data.sem.size() <= 80 &&
+        data.start is string && data.start.size() <= 20 && data.start.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.end is string && data.end.size() <= 20 && data.end.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.sid is number && data.sid >= 0 &&
+        data.rS is number && data.rS >= 0 &&
+        data.rD is number && data.rD >= 0 &&
+        data.rM is number && data.rM >= 0 &&
+        data.termsV is number && data.termsV >= 1 &&
+        data.updatedAt is string && data.updatedAt.size() <= 40 &&
+        isOptStr(data, 'slogan', 200) &&
+        isOptStr(data, 'location', 120) &&
+        isOptStr(data, 'rateEffectiveDate', 20) &&
+        isOptStr(data, 'cc', 10) &&
+        isOptStr(data, 'form', 500) &&
+        isOptStr(data, 'terms', 12000) &&
+        isOptStr(data, 'termsPublishedAt', 20) &&
+        isOptNum(data, 'lead') &&
+        isOptNum(data, 'rc') &&
+        isOptNum(data, 'un') &&
+        isOptNum(data, 'je') &&
+        isOptStr(data, 'lastDl', 20) &&
+        isOptStr(data, 'paymentInstructions', 2000) &&
+        isOptStr(data, 'receiptFooter', 400) &&
+        isOptStr(data, 'adminName', 120) &&
+        isOptStr(data, 'adminPhoto', 65000) &&
+        isOptTheme(data, 'adminTheme') &&
+        (!('paymentMethods' in data) || (data.paymentMethods is list && data.paymentMethods.size() <= 20 && (data.paymentMethods.size() == 0 || data.paymentMethods[0] is string))) &&
+        (!('expenseCategories' in data) || (data.expenseCategories is list && data.expenseCategories.size() <= 30 && (data.expenseCategories.size() == 0 || data.expenseCategories[0] is string))) &&
+        isOptList(data, 'customSettings', 30);
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll(['id', 'name', 'cap', 'type']) &&
+        data.keys().hasOnly(['id', 'name', 'cap', 'type']) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.cap is number && data.cap >= 1 && data.cap <= 20 &&
+        data.type in ['Single', 'Shared'];
+    }
+
+    function isValidResident(data) {
+      return data.keys().hasAll(['id', 'un', 'name', 'phone', 'room', 'rentalRate', 'plan', 'since', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'un', 'name', 'phone', 'phone2', 'email', 'address', 'dob', 'pref',
+          'room', 'rentalRate', 'plan', 'specialNote', 'since', 'carry', 'carryDue',
+          'notice', 'leave', 'leaving', 'former', 'suspended', 'suspendReason', 'ren',
+          'pin', 'must', 'tmpExp', 'terms', 'cat', 'inst', 'prog', 'lvl', 'stg', 'reg',
+          'idt', 'idn', 'idStatus', 'idReason', 'sn', 'srel', 'sp1', 'sp2', 'se', 'fund',
+          'sorg', 'nn', 'nrel', 'np1', 'np2', 'ne', 'consent', 'photo', 'theme', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.un is string && data.un.size() >= 1 && data.un.size() <= 32 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        data.phone is string && data.phone.size() <= 40 &&
+        data.room is string && data.room.size() <= 128 &&
+        data.rentalRate is number && data.rentalRate >= 0 &&
+        data.plan in ['full', 'twice', 'monthly', 'strict', 'special'] &&
+        data.since is string && data.since.size() <= 20 &&
+        data.createdAt is string && data.createdAt.size() <= 40 &&
+        isOptStr(data, 'ownerUid', 128) &&
+        isOptStr(data, 'phone2', 40) &&
+        isOptStr(data, 'email', 200) &&
+        isOptStr(data, 'address', 240) &&
+        isOptStr(data, 'dob', 20) &&
+        isOptStr(data, 'pref', 20) &&
+        isOptStr(data, 'specialNote', 400) &&
+        isOptNum(data, 'carry') &&
+        isOptStr(data, 'carryDue', 20) &&
+        isOptStr(data, 'notice', 20) &&
+        isOptStr(data, 'leave', 20) &&
+        isOptBool(data, 'leaving') &&
+        isOptBool(data, 'former') &&
+        isOptBool(data, 'suspended') &&
+        isOptStr(data, 'suspendReason', 300) &&
+        isOptMap(data, 'ren', 5) &&
+        isOptStr(data, 'pin', 128) &&
+        isOptBool(data, 'must') &&
+        isOptStr(data, 'tmpExp', 20) &&
+        isOptMap(data, 'terms', 5) &&
+        isOptStr(data, 'cat', 40) &&
+        isOptStr(data, 'inst', 140) &&
+        isOptStr(data, 'prog', 140) &&
+        isOptStr(data, 'lvl', 80) &&
+        isOptStr(data, 'stg', 80) &&
+        isOptStr(data, 'reg', 80) &&
+        isOptStr(data, 'idt', 60) &&
+        isOptStr(data, 'idn', 80) &&
+        isOptStr(data, 'idStatus', 40) &&
+        isOptStr(data, 'idReason', 300) &&
+        isOptStr(data, 'sn', 140) &&
+        isOptStr(data, 'srel', 60) &&
+        isOptStr(data, 'sp1', 40) &&
+        isOptStr(data, 'sp2', 40) &&
+        isOptStr(data, 'se', 200) &&
+        isOptStr(data, 'fund', 60) &&
+        isOptStr(data, 'sorg', 140) &&
+        isOptStr(data, 'nn', 140) &&
+        isOptStr(data, 'nrel', 60) &&
+        isOptStr(data, 'np1', 40) &&
+        isOptStr(data, 'np2', 40) &&
+        isOptStr(data, 'ne', 200) &&
+        isOptStr(data, 'consent', 10) &&
+        isOptStr(data, 'photo', 65000) &&
+        isOptTheme(data, 'theme');
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['id', 'rc', 'sid', 'sem', 'type', 'date', 'amt', 'method', 'periodLabel', 'by']) &&
+        data.keys().hasOnly([
+          'id', 'rc', 'sid', 'ownerUid', 'ownerEmail', 'sem', 'type', 'date',
+          'amt', 'method', 'ref', 'note', 'periodLabel', 'allocations', 'journalId', 'by', 'rev'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.sid) &&
+        data.rc is string && data.rc.size() >= 1 && data.rc.size() <= 40 &&
+        data.sem is number && data.sem >= 1 &&
+        data.type in ['rent', 'advance', 'damage', 'refund'] &&
+        data.date is string && data.date.size() <= 20 &&
+        data.amt is number && data.amt > 0 &&
+        data.method is string && data.method.size() >= 1 && data.method.size() <= 60 &&
+        data.periodLabel is string && data.periodLabel.size() >= 1 && data.periodLabel.size() <= 120 &&
+        data.by is string && data.by.size() <= 80 &&
+        isOptStr(data, 'ownerUid', 128) &&
+        isOptStr(data, 'ownerEmail', 200) &&
+        isOptStr(data, 'ref', 120) &&
+        isOptStr(data, 'note', 500) &&
+        isOptStr(data, 'journalId', 128) &&
+        isOptList(data, 'allocations', 24) &&
+        isOptMap(data, 'rev', 6);
+    }
+
+    function isValidPendingPayment(data) {
+      return data.keys().hasAll(['id', 'sid', 'type', 'date', 'amt', 'method', 'ref', 'periodLabel', 'by', 'status', 'submittedAt']) &&
+        data.keys().hasOnly([
+          'id', 'sid', 'ownerUid', 'ownerEmail', 'type', 'date', 'amt', 'method',
+          'ref', 'note', 'periodLabel', 'allocations', 'by', 'status',
+          'rejectReason', 'rejectedAt', 'submittedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.sid) &&
+        data.type in ['rent', 'advance', 'damage', 'refund'] &&
+        data.date is string && data.date.size() <= 20 &&
+        data.amt is number && data.amt > 0 &&
+        data.method is string && data.method.size() >= 1 && data.method.size() <= 60 &&
+        data.ref is string && data.ref.size() >= 1 && data.ref.size() <= 120 &&
+        data.periodLabel is string && data.periodLabel.size() >= 1 && data.periodLabel.size() <= 120 &&
+        data.by in ['resident', 'admin'] &&
+        data.status in ['Pending', 'Rejected'] &&
+        data.submittedAt is string && data.submittedAt.size() <= 40 &&
+        isOptStr(data, 'ownerUid', 128) &&
+        isOptStr(data, 'ownerEmail', 200) &&
+        isOptStr(data, 'note', 500) &&
+        isOptStr(data, 'rejectReason', 400) &&
+        isOptStr(data, 'rejectedAt', 40) &&
+        isOptList(data, 'allocations', 24);
+    }
+
+    function isValidDamage(data) {
+      return data.keys().hasAll(['id', 'sid', 'date', 'desc', 'amt', 'recordedBy']) &&
+        data.keys().hasOnly(['id', 'sid', 'ownerUid', 'ownerEmail', 'date', 'desc', 'amt', 'evidenceNote', 'journalId', 'recordedBy']) &&
+        isValidId(data.id) &&
+        isValidId(data.sid) &&
+        data.date is string && data.date.size() <= 20 &&
+        data.desc is string && data.desc.size() >= 1 && data.desc.size() <= 400 &&
+        data.amt is number && data.amt > 0 &&
+        data.recordedBy is string && data.recordedBy.size() <= 80 &&
+        isOptStr(data, 'ownerUid', 128) &&
+        isOptStr(data, 'ownerEmail', 200) &&
+        isOptStr(data, 'evidenceNote', 500) &&
+        isOptStr(data, 'journalId', 128);
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll(['id', 'date', 'cat', 'desc', 'amt', 'method', 'by']) &&
+        data.keys().hasOnly(['id', 'date', 'cat', 'desc', 'amt', 'method', 'ref', 'by', 'journalId', 'rev']) &&
+        isValidId(data.id) &&
+        data.date is string && data.date.size() <= 20 &&
+        data.cat is string && data.cat.size() >= 1 && data.cat.size() <= 80 &&
+        data.desc is string && data.desc.size() >= 1 && data.desc.size() <= 400 &&
+        data.amt is number && data.amt > 0 &&
+        data.method is string && data.method.size() <= 60 &&
+        data.by is string && data.by.size() <= 80 &&
+        isOptStr(data, 'ref', 120) &&
+        isOptStr(data, 'journalId', 128) &&
+        isOptMap(data, 'rev', 6);
+    }
+
+    function isValidStay(data) {
+      return data.keys().hasAll(['id', 'ref', 'name', 'phone', 'room', 'arr', 'dep', 'acc', 'depo', 'method']) &&
+        data.keys().hasOnly([
+          'id', 'ref', 'name', 'phone', 'idt', 'idn', 'stayType', 'charging',
+          'arr', 'dep', 'room', 'acc', 'depo', 'wr', 'method',
+          'out', 'ded', 'dedWhy', 'refunded', 'inspectionNote'
+        ]) &&
+        isValidId(data.id) &&
+        data.ref is string && data.ref.size() >= 1 && data.ref.size() <= 40 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        data.phone is string && data.phone.size() <= 40 &&
+        data.room is string && data.room.size() <= 128 &&
+        data.arr is string && data.arr.size() <= 20 &&
+        data.dep is string && data.dep.size() <= 20 &&
+        data.acc is number && data.acc >= 0 &&
+        data.depo is number && data.depo >= 0 &&
+        data.method is string && data.method.size() <= 60 &&
+        isOptStr(data, 'idt', 60) &&
+        isOptStr(data, 'idn', 80) &&
+        isOptStr(data, 'stayType', 60) &&
+        isOptStr(data, 'charging', 40) &&
+        isOptStr(data, 'wr', 300) &&
+        isOptStr(data, 'out', 20) &&
+        isOptNum(data, 'ded') &&
+        isOptStr(data, 'dedWhy', 300) &&
+        isOptNum(data, 'refunded') &&
+        isOptStr(data, 'inspectionNote', 500);
+    }
+
+    function isValidJournal(data) {
+      return data.keys().hasAll(['id', 'entryNo', 'date', 'timestamp', 'description', 'sourceType', 'sourceId', 'lines', 'postedBy']) &&
+        data.keys().hasOnly([
+          'id', 'entryNo', 'date', 'timestamp', 'description', 'sourceType',
+          'sourceId', 'lines', 'postedBy', 'reversalOf', 'reversedBy', 'reason'
+        ]) &&
+        isValidId(data.id) &&
+        data.entryNo is string && data.entryNo.size() >= 1 && data.entryNo.size() <= 40 &&
+        data.date is string && data.date.size() <= 20 &&
+        data.timestamp is string && data.timestamp.size() <= 40 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 500 &&
+        data.sourceType is string && data.sourceType.size() >= 1 && data.sourceType.size() <= 60 &&
+        data.sourceId is string && data.sourceId.size() >= 1 && data.sourceId.size() <= 128 &&
+        data.lines is list && data.lines.size() >= 2 && data.lines.size() <= 20 &&
+        data.postedBy is string && data.postedBy.size() <= 80 &&
+        isOptStr(data, 'reversalOf', 128) &&
+        isOptStr(data, 'reversedBy', 128) &&
+        isOptStr(data, 'reason', 400);
+    }
+
+    function isValidRecon(data) {
+      return data.keys().hasAll(['id', 'date', 'periodLabel', 'totalDebits', 'totalCredits', 'discrepancy', 'status', 'signedBy']) &&
+        data.keys().hasOnly(['id', 'date', 'periodLabel', 'totalDebits', 'totalCredits', 'discrepancy', 'status', 'signedBy', 'notes']) &&
+        isValidId(data.id) &&
+        data.date is string && data.date.size() <= 20 &&
+        data.periodLabel is string && data.periodLabel.size() <= 120 &&
+        data.totalDebits is number && data.totalDebits >= 0 &&
+        data.totalCredits is number && data.totalCredits >= 0 &&
+        data.discrepancy is number &&
+        data.status in ['Balanced', 'Discrepancy Found'] &&
+        data.signedBy is string && data.signedBy.size() <= 120 &&
+        isOptStr(data, 'notes', 1000);
+    }
+
+    function isValidRequest(data) {
+      return data.keys().hasAll(['id', 'sid', 'sec', 'text', 'date', 'st']) &&
+        data.keys().hasOnly(['id', 'sid', 'ownerUid', 'ownerEmail', 'sec', 'text', 'date', 'st', 'note']) &&
+        isValidId(data.id) &&
+        isValidId(data.sid) &&
+        data.sec is string && data.sec.size() >= 1 && data.sec.size() <= 80 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
+        data.date is string && data.date.size() <= 20 &&
+        data.st in ['Open', 'Done', 'Declined'] &&
+        isOptStr(data, 'ownerUid', 128) &&
+        isOptStr(data, 'ownerEmail', 200) &&
+        isOptStr(data, 'note', 500);
+    }
+
+    function isValidApp(data) {
+      return data.keys().hasAll(['id', 'name', 'phone', 'cat', 'date', 'st']) &&
+        data.keys().hasOnly(['id', 'name', 'phone', 'email', 'cat', 'notes', 'date', 'st', 'reason']) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        data.phone is string && data.phone.size() <= 40 &&
+        data.cat in ['Student', 'Non-student resident'] &&
+        data.date is string && data.date.size() <= 20 &&
+        data.st is string && data.st.size() <= 60 &&
+        isOptStr(data, 'email', 200) &&
+        isOptStr(data, 'notes', 1000) &&
+        isOptStr(data, 'reason', 400);
+    }
+
+    function isValidReg(data) {
+      return data.keys().hasAll(['id', 'name', 'email', 'wa', 'cat', 'pref', 'date', 'st']) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'name', 'email', 'wa', 'dob', 'address', 'cat',
+          'inst', 'prog', 'lvl', 'stg', 'reg', 'idt', 'idn',
+          'sn', 'srel', 'sp1', 'sp2', 'se', 'fund', 'sorg',
+          'nn', 'nrel', 'np1', 'np2', 'ne', 'consent', 'pref',
+          'emailVerified', 'waVerified', 'date', 'st', 'reason'
+        ]) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        data.email is string && data.email.size() <= 200 &&
+        data.wa is string && data.wa.size() <= 40 &&
+        data.cat in ['Student', 'Non-student resident'] &&
+        data.pref in ['WhatsApp', 'Email'] &&
+        data.date is string && data.date.size() <= 20 &&
+        data.st in ['Awaiting approval', 'Approved', 'Rejected', 'Info requested'] &&
+        isOptStr(data, 'ownerUid', 128) &&
+        isOptStr(data, 'dob', 20) &&
+        isOptStr(data, 'address', 240) &&
+        isOptStr(data, 'inst', 140) &&
+        isOptStr(data, 'prog', 140) &&
+        isOptStr(data, 'lvl', 80) &&
+        isOptStr(data, 'stg', 80) &&
+        isOptStr(data, 'reg', 80) &&
+        isOptStr(data, 'idt', 60) &&
+        isOptStr(data, 'idn', 80) &&
+        isOptStr(data, 'sn', 140) &&
+        isOptStr(data, 'srel', 60) &&
+        isOptStr(data, 'sp1', 40) &&
+        isOptStr(data, 'sp2', 40) &&
+        isOptStr(data, 'se', 200) &&
+        isOptStr(data, 'fund', 60) &&
+        isOptStr(data, 'sorg', 140) &&
+        isOptStr(data, 'nn', 140) &&
+        isOptStr(data, 'nrel', 60) &&
+        isOptStr(data, 'np1', 40) &&
+        isOptStr(data, 'np2', 40) &&
+        isOptStr(data, 'ne', 200) &&
+        isOptStr(data, 'consent', 10) &&
+        isOptBool(data, 'emailVerified') &&
+        isOptBool(data, 'waVerified') &&
+        isOptStr(data, 'reason', 400);
+    }
+
+    function isValidAudit(data) {
+      return data.keys().hasAll(['id', 't', 'm', 'actor', 'cat']) &&
+        data.keys().hasOnly(['id', 't', 'm', 'actor', 'cat']) &&
+        isValidId(data.id) &&
+        data.t is string && data.t.size() <= 40 &&
+        data.m is string && data.m.size() >= 1 && data.m.size() <= 500 &&
+        data.actor is string && data.actor.size() <= 120 &&
+        data.cat in ['Finance', 'Resident', 'Room', 'Security', 'System'];
+    }
+
+    function isValidMeta(data) {
+      return data.keys().hasAll(['updatedAt']) &&
+        data.keys().hasOnly(['rateHistory', 'sems', 'rem', 'updatedAt']) &&
+        data.updatedAt is string && data.updatedAt.size() <= 40 &&
+        isOptList(data, 'rateHistory', 100) &&
+        isOptList(data, 'sems', 50) &&
+        (!('rem' in data) || (data.rem is list && data.rem.size() <= 200 && (data.rem.size() == 0 || data.rem[0] is string)));
+    }
+
+    function isValidSecurity(data) {
+      return data.keys().hasAll(['totpEnabled', 'factor3Enabled', 'autoLockMinutes', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'totpEnabled', 'totpSecret', 'lastTotpStep',
+          'factor3Enabled', 'factor3Hash', 'recoveryCodeHashes',
+          'autoLockMinutes', 'updatedAt'
+        ]) &&
+        data.totpEnabled is bool &&
+        data.factor3Enabled is bool &&
+        data.autoLockMinutes is number && data.autoLockMinutes >= 0 && data.autoLockMinutes <= 120 &&
+        data.updatedAt is string && data.updatedAt.size() <= 40 &&
+        isOptStr(data, 'totpSecret', 128) &&
+        isOptNum(data, 'lastTotpStep') &&
+        isOptStr(data, 'factor3Hash', 200) &&
+        (!('recoveryCodeHashes' in data) || (data.recoveryCodeHashes is list && data.recoveryCodeHashes.size() <= 12 && (data.recoveryCodeHashes.size() == 0 || data.recoveryCodeHashes[0] is string)));
+    }
+
+    // ---------- Collections ----------
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isVerified() && (uid == request.auth.uid || isOwnerEmail());
+      allow list: if isOwnerEmail();
+      allow create: if isValidId(uid) && isOwnerEmail() && isValidAdmin(incoming());
+      allow update: if isValidId(uid) && isOwnerEmail() && isValidAdmin(incoming());
+      allow delete: if isValidId(uid) && isOwnerEmail() && uid != request.auth.uid;
+    }
+
+    match /security/{uid} {
+      allow get: if isValidId(uid) && isOwnerEmail() && uid == request.auth.uid;
+      allow list: if false;
+      allow create: if isValidId(uid) && isOwnerEmail() && uid == request.auth.uid && isValidSecurity(incoming());
+      allow update: if isValidId(uid) && isOwnerEmail() && uid == request.auth.uid && isValidSecurity(incoming());
+      allow delete: if false;
+    }
+
+    match /config/{configId} {
+      allow get: if isValidId(configId) && isVerified();
+      allow list: if isAdmin();
+      allow create: if isValidId(configId) && isAdmin() && isValidConfig(incoming());
+      allow update: if isValidId(configId) && isAdmin() && isValidConfig(incoming());
+      allow delete: if false;
+    }
+
+    match /rooms/{roomId} {
+      allow get: if isValidId(roomId) && isVerified();
+      allow list: if isVerified();
+      allow create: if isValidId(roomId) && isAdmin() && isValidRoom(incoming());
+      allow update: if isValidId(roomId) && isAdmin() && isValidRoom(incoming());
+      allow delete: if isValidId(roomId) && isAdmin();
+    }
+
+    match /residents/{residentId} {
+      allow get: if isValidId(residentId) && (isAdmin() || isOwnerData(existing()));
+      allow list: if isAdmin() || isOwnerData(existing());
+      allow create: if isValidId(residentId) && isAdmin() && isValidResident(incoming());
+      allow update: if isValidId(residentId) && isVerified() && isValidResident(incoming()) && (
+        isAdmin() ||
+        (
+          isOwnerData(existing()) &&
+          incoming().id == existing().id &&
+          incoming().un == existing().un &&
+          incoming().rentalRate == existing().rentalRate &&
+          incoming().room == existing().room &&
+          incoming().plan == existing().plan &&
+          (!('ownerUid' in incoming()) || incoming().ownerUid == request.auth.uid) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'terms', 'pin', 'must', 'notice', 'leave', 'leaving',
+            'ren', 'ownerUid', 'idt', 'idn', 'idStatus', 'photo', 'theme'
+          ]) &&
+          (!incoming().diff(existing()).affectedKeys().hasAny(['idt', 'idn', 'idStatus']) || incoming().idStatus == 'Pending')
+        )
+      );
+      allow delete: if false;
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (isAdmin() || isOwnerData(existing()));
+      allow list: if isAdmin() || isOwnerData(existing());
+      allow create: if isValidId(paymentId) && isAdmin() && isValidPayment(incoming());
+      allow update: if isValidId(paymentId) && isAdmin() && isValidPayment(incoming()) &&
+        incoming().amt == existing().amt &&
+        incoming().sid == existing().sid &&
+        incoming().rc == existing().rc &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['rev', 'ownerUid', 'ownerEmail']);
+      allow delete: if false;
+    }
+
+    match /pendingPayments/{pendingId} {
+      allow get: if isValidId(pendingId) && (isAdmin() || isOwnerData(existing()));
+      allow list: if isAdmin() || isOwnerData(existing());
+      allow create: if isValidId(pendingId) && isVerified() && isValidPendingPayment(incoming()) && (
+        isAdmin() ||
+        (
+          incoming().status == 'Pending' &&
+          incoming().by == 'resident' &&
+          incoming().ownerUid == request.auth.uid
+        )
+      );
+      allow update: if isValidId(pendingId) && isAdmin() && isValidPendingPayment(incoming());
+      allow delete: if isValidId(pendingId) && isAdmin();
+    }
+
+    match /damages/{damageId} {
+      allow get: if isValidId(damageId) && (isAdmin() || isOwnerData(existing()));
+      allow list: if isAdmin() || isOwnerData(existing());
+      allow create: if isValidId(damageId) && isAdmin() && isValidDamage(incoming());
+      allow update: if isValidId(damageId) && isAdmin() && isValidDamage(incoming()) &&
+        incoming().amt == existing().amt &&
+        incoming().sid == existing().sid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['evidenceNote', 'ownerUid', 'ownerEmail']);
+      allow delete: if false;
+    }
+
+    match /expenses/{expenseId} {
+      allow get: if isValidId(expenseId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(expenseId) && isAdmin() && isValidExpense(incoming());
+      allow update: if isValidId(expenseId) && isAdmin() && isValidExpense(incoming()) &&
+        incoming().amt == existing().amt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['rev']);
+      allow delete: if false;
+    }
+
+    match /stays/{stayId} {
+      allow get: if isValidId(stayId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(stayId) && isAdmin() && isValidStay(incoming());
+      allow update: if isValidId(stayId) && isAdmin() && isValidStay(incoming());
+      allow delete: if false;
+    }
+
+    match /journal/{entryId} {
+      allow get: if isValidId(entryId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(entryId) && isAdmin() && isValidJournal(incoming());
+      allow update: if isValidId(entryId) && isAdmin() && isValidJournal(incoming()) &&
+        incoming().lines == existing().lines &&
+        incoming().entryNo == existing().entryNo &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['reversedBy']);
+      allow delete: if false;
+    }
+
+    match /reconciliations/{reconId} {
+      allow get: if isValidId(reconId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(reconId) && isAdmin() && isValidRecon(incoming());
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /requests/{requestId} {
+      allow get: if isValidId(requestId) && (isAdmin() || isOwnerData(existing()));
+      allow list: if isAdmin() || isOwnerData(existing());
+      allow create: if isValidId(requestId) && isVerified() && isValidRequest(incoming()) && (
+        isAdmin() ||
+        (incoming().st == 'Open' && incoming().ownerUid == request.auth.uid)
+      );
+      allow update: if isValidId(requestId) && isAdmin() && isValidRequest(incoming());
+      allow delete: if false;
+    }
+
+    match /applications/{appId} {
+      allow get: if isValidId(appId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(appId) && isAdmin() && isValidApp(incoming());
+      allow update: if isValidId(appId) && isAdmin() && isValidApp(incoming());
+      allow delete: if isValidId(appId) && isAdmin();
+    }
+
+    match /registrations/{regId} {
+      allow get: if isValidId(regId) && (isAdmin() || isOwnerData(existing()));
+      allow list: if isAdmin() || isOwnerData(existing());
+      allow create: if isValidId(regId) && isVerified() && isValidReg(incoming()) && (
+        isAdmin() ||
+        (incoming().st == 'Awaiting approval' && incoming().ownerUid == request.auth.uid)
+      );
+      allow update: if isValidId(regId) && isAdmin() && isValidReg(incoming());
+      allow delete: if isValidId(regId) && isAdmin();
+    }
+
+    match /auditLog/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() && isValidAudit(incoming());
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /meta/{metaId} {
+      allow get: if isValidId(metaId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(metaId) && isAdmin() && isValidMeta(incoming());
+      allow update: if isValidId(metaId) && isAdmin() && isValidMeta(incoming());
+      allow delete: if false;
+    }
+  }
+}

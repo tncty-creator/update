@@ -1,0 +1,725 @@
+import React, { useState } from 'react';
+import {
+  Printer,
+  MessageCircle,
+  RotateCcw,
+  KeyRound,
+  ShieldAlert,
+  CheckCircle2,
+  Edit3,
+  Banknote,
+  CalendarPlus,
+  AlertTriangle,
+  UserX,
+  UserCheck,
+} from 'lucide-react';
+import {
+  PLAN_LABELS,
+  addDays,
+  fmtMoney,
+  genTempPassword,
+  hashPw,
+  today,
+  waLink,
+} from '../lib/constants';
+import { getResidentFinancials, getSchedule } from '../lib/ledger';
+import type {
+  HostelState,
+  Payment,
+  PaymentPurpose,
+  Resident,
+  SyncOutcome,
+} from '../types';
+import { Button, Field, Modal, ProfileAvatar, StatusLabel, inputCls } from './ui';
+
+interface ResidentDetailModalProps {
+  open: boolean;
+  onClose: () => void;
+  state: HostelState;
+  resident: Resident | null;
+  updateState: (fn: (draft: HostelState) => void) => boolean;
+  updateStateAndSync?: (fn: (draft: HostelState) => void) => Promise<SyncOutcome>;
+  notify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
+  onOpenPayment: (purpose: PaymentPurpose, residentId: string, asPending?: boolean) => void;
+  onOpenDamage: (residentId: string) => void;
+  onEditResident: (resident: Resident) => void;
+  onOpenReceipt: (payment: Payment) => void;
+  onReversePayment: (payment: Payment) => void;
+  onIssuedPassword: (resident: Resident, tempPw: string) => void;
+}
+
+export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
+  open,
+  onClose,
+  state,
+  resident,
+  updateState,
+  updateStateAndSync,
+  notify,
+  onOpenPayment,
+  onOpenDamage,
+  onEditResident,
+  onOpenReceipt,
+  onReversePayment,
+  onIssuedPassword,
+}) => {
+  const [subTab, setSubTab] = useState<'summary' | 'payments' | 'damages' | 'profile'>('summary');
+  const [idReason, setIdReason] = useState('');
+  const [suspendReason, setSuspendReason] = useState('');
+  const [showSuspendBox, setShowSuspendBox] = useState(false);
+  const [issuingPw, setIssuingPw] = useState(false);
+
+  if (!resident) return null;
+
+  const cur = state.cfg.cur;
+  const fin = getResidentFinancials(state, resident);
+  const room = state.rooms.find((r) => r.id === resident.room);
+  const schedule = getSchedule(state, resident);
+  const payments = state.pays
+    .filter((p) => p.sid === resident.id)
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const damages = state.dmg
+    .filter((d) => d.sid === resident.id)
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+  const setIdStatus = (status: 'Verified' | 'Rejected' | 'Replacement requested') => {
+    if (status !== 'Verified' && !idReason.trim()) {
+      notify('Enter a reason for rejecting or requesting a replacement ID.', 'error');
+      return;
+    }
+    const ok = updateState((d) => {
+      const target = d.students.find((x) => x.id === resident.id);
+      if (target) {
+        target.idStatus = status;
+        target.idReason = status === 'Verified' ? undefined : idReason.trim();
+        d.log.push({
+          t: new Date().toISOString(),
+          m: `ID marked ${status} for ${target.name}${idReason.trim() ? `: ${idReason.trim()}` : ''}`,
+          actor: 'Administrator',
+          cat: 'Resident',
+        });
+      }
+    });
+    if (ok) {
+      setIdReason('');
+      notify(`Identity document marked as ${status}.`, 'success');
+    }
+  };
+
+  const issueNewTempPassword = async () => {
+    if (issuingPw) return;
+    setIssuingPw(true);
+    try {
+      const tmp = genTempPassword();
+      let updated: Resident | null = null;
+      const mutator = (d: HostelState) => {
+        const target = d.students.find((x) => x.id === resident.id);
+        if (target) {
+          target.pin = hashPw(tmp);
+          target.must = true;
+          target.tmpExp = addDays(today(), 7);
+          d.log.push({
+            t: new Date().toISOString(),
+            m: `New temporary password issued for ${target.name}`,
+            actor: 'Administrator',
+            cat: 'Security',
+          });
+          updated = target;
+        }
+      };
+
+      const outcome = updateStateAndSync
+        ? await updateStateAndSync(mutator)
+        : {
+            localOk: updateState(mutator),
+            cloudStatus: 'local_only' as const,
+            message: 'Saved locally.',
+          };
+
+      if (outcome.localOk && updated) {
+        if (outcome.cloudStatus === 'synced') {
+          notify('Temporary password saved and confirmed in cloud.', 'success');
+        } else if (outcome.cloudStatus === 'queued') {
+          notify(
+            'Temporary password saved locally and queued to sync when online.',
+            'info'
+          );
+        } else if (outcome.cloudStatus === 'local_only') {
+          notify(
+            'Saved locally only. Connect Google Cloud Sync so the resident can sign in from another device.',
+            'info'
+          );
+        } else if (outcome.cloudStatus !== 'conflict') {
+          notify(outcome.message, 'error');
+        }
+        onIssuedPassword(updated, tmp);
+      }
+    } finally {
+      setIssuingPw(false);
+    }
+  };
+
+  const toggleSuspend = () => {
+    const ok = updateState((d) => {
+      const target = d.students.find((x) => x.id === resident.id);
+      if (!target) return;
+      if (target.suspended) {
+        target.suspended = false;
+        target.suspendReason = undefined;
+        d.log.push({
+          t: new Date().toISOString(),
+          m: `Portal access restored for ${target.name}`,
+          actor: 'Administrator',
+          cat: 'Security',
+        });
+      } else {
+        target.suspended = true;
+        target.suspendReason = suspendReason.trim() || 'Suspended by administrator';
+        d.log.push({
+          t: new Date().toISOString(),
+          m: `Portal access suspended for ${target.name} (financial history retained)`,
+          actor: 'Administrator',
+          cat: 'Security',
+        });
+      }
+    });
+    if (ok) {
+      setShowSuspendBox(false);
+      setSuspendReason('');
+      notify(
+        resident.suspended
+          ? 'Resident access restored.'
+          : 'Access suspended. All financial records remain intact.',
+        'info'
+      );
+    }
+  };
+
+  const reminderMsg = `Hello ${resident.name}, a friendly reminder from ${state.cfg.name}: ${fmtMoney(
+    fin.overdueAmount,
+    cur
+  )} is currently overdue for ${state.cfg.sem} (total rental balance ${fmtMoney(
+    fin.outstandingBalance,
+    cur
+  )}). Kindly pay and submit your proof of payment. Thank you. ${state.cfg.slogan}.`;
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={resident.name}
+      subtitle={`${resident.un} · ${room ? room.name : 'No room'} · ${PLAN_LABELS[resident.plan]}`}
+      maxWidth="max-w-3xl"
+    >
+      <div className="space-y-4">
+        {/* Profile avatar + Status strip */}
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-subtle)] p-3">
+          <ProfileAvatar photo={resident.photo} name={resident.name} size="md" />
+          <div className="flex-1 min-w-[180px] flex flex-wrap items-center gap-2">
+            <StatusLabel
+              tone={
+                fin.status === 'Defaulter'
+                  ? 'red'
+                  : fin.status === 'Paid up' || fin.status === 'Credit'
+                    ? 'green'
+                    : fin.status === 'Former'
+                      ? 'neutral'
+                      : 'amber'
+              }
+            >
+              {fin.status}
+            </StatusLabel>
+            {resident.suspended && <StatusLabel tone="red">Access suspended</StatusLabel>}
+            {resident.terms?.v === state.cfg.termsV ? (
+              <StatusLabel tone="teal">Terms v{state.cfg.termsV} accepted</StatusLabel>
+            ) : (
+              <StatusLabel tone="amber">Terms pending</StatusLabel>
+            )}
+            {resident.notice && (
+              <span className="text-xs text-[var(--ui-muted)]">
+                Notice given {resident.notice} · Leaving {resident.leave}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Authoritative Balance Grid — NEVER confusing payment with negative debt! */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-subtle)] p-3">
+            <div className="text-[11px] text-[var(--ui-muted)]">Agreed rental</div>
+            <div className="text-base font-bold tabular-nums text-[var(--ui-heading)] mt-0.5">
+              {fmtMoney(fin.agreedRental, cur)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-subtle)] p-3">
+            <div className="text-[11px] text-[var(--ui-muted)]">Rentals received</div>
+            <div className="text-base font-bold tabular-nums text-[#226B4C] dark:text-[#7AD3A8] mt-0.5">
+              {fmtMoney(fin.totalReceived, cur)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-subtle)] p-3">
+            <div className="text-[11px] text-[var(--ui-muted)]">
+              {fin.creditBalance > 0 ? 'Advance credit' : 'Rental balance'}
+            </div>
+            <div
+              className={`text-base font-bold tabular-nums mt-0.5 ${
+                fin.creditBalance > 0
+                  ? 'text-[#226B4C] dark:text-[#7AD3A8]'
+                  : fin.isDefaulter
+                    ? 'text-[#B84B46] dark:text-[#F49B96]'
+                    : 'text-[var(--ui-heading)]'
+              }`}
+            >
+              {fmtMoney(
+                fin.creditBalance > 0 ? fin.creditBalance : fin.outstandingBalance,
+                cur
+              )}
+            </div>
+          </div>
+          <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-subtle)] p-3">
+            <div className="text-[11px] text-[var(--ui-muted)]">Damages owed (separate)</div>
+            <div
+              className={`text-base font-bold tabular-nums mt-0.5 ${
+                fin.damageOutstanding > 0
+                  ? 'text-[#9A631A] dark:text-[#F4C46B]'
+                  : 'text-[#226B4C] dark:text-[#7AD3A8]'
+              }`}
+            >
+              {fmtMoney(fin.damageOutstanding, cur)}
+            </div>
+          </div>
+        </div>
+
+        {/* Separate, clearly labelled financial actions */}
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => onOpenPayment('rent', resident.id)}
+          >
+            <Banknote className="w-3.5 h-3.5" />
+            Receive rental
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => onOpenPayment('advance', resident.id)}
+          >
+            <CalendarPlus className="w-3.5 h-3.5" />
+            Advance rental
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => onOpenDamage(resident.id)}
+          >
+            <AlertTriangle className="w-3.5 h-3.5" />
+            Add damage
+          </Button>
+          {fin.damageOutstanding > 0 && (
+            <Button
+              variant="gold"
+              size="sm"
+              onClick={() => onOpenPayment('damage', resident.id)}
+            >
+              Pay damage
+            </Button>
+          )}
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => onOpenPayment('refund', resident.id)}
+          >
+            Record refund
+          </Button>
+          {fin.isDefaulter && resident.phone && (
+            <a
+              href={waLink(resident.phone, reminderMsg, state.cfg.cc)}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <Button variant="secondary" size="sm">
+                <MessageCircle className="w-3.5 h-3.5" />
+                Remind on WhatsApp
+              </Button>
+            </a>
+          )}
+        </div>
+
+        {/* Sub-navigation tabs */}
+        <div className="flex gap-1 border-b border-[var(--ui-border)] pt-1 overflow-x-auto">
+          {(
+            [
+              ['summary', 'Schedule & summary'],
+              ['payments', `Payments (${payments.length})`],
+              ['damages', `Damages (${damages.length})`],
+              ['profile', 'Profile & ID'],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => setSubTab(k)}
+              className={`px-3.5 py-2 text-xs font-semibold whitespace-nowrap border-b-2 transition-colors cursor-pointer ${
+                subTab === k
+                  ? 'border-[var(--ui-accent)] text-[var(--ui-heading)]'
+                  : 'border-transparent text-[var(--ui-muted)] hover:text-[var(--ui-heading)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {subTab === 'summary' && (
+          <div className="space-y-3">
+            {fin.isDefaulter && (
+              <div className="rounded-lg border border-[#E7C8C6] dark:border-[#6E3532] bg-[#FAE9E8] dark:bg-[#3B1E1D] px-3.5 py-2.5 text-xs text-[#A23B36] dark:text-[#F49B96] font-medium">
+                Overdue now: {fmtMoney(fin.overdueAmount, cur)}. (Total remaining rental
+                balance is {fmtMoney(fin.outstandingBalance, cur)}.)
+              </div>
+            )}
+            <div className="rounded-lg border border-[var(--ui-border)] overflow-hidden">
+              <table className="w-full text-xs">
+                <thead className="bg-[var(--ui-surface-subtle)] text-[var(--ui-muted)]">
+                  <tr>
+                    <th className="text-left px-3 py-2 font-medium">Due date</th>
+                    <th className="text-left px-3 py-2 font-medium">Instalment / month</th>
+                    <th className="text-right px-3 py-2 font-medium">Amount</th>
+                    <th className="text-right px-3 py-2 font-medium">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--ui-divider)]">
+                  {schedule.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-3 py-4 text-center text-[var(--ui-subtle)]">
+                        No scheduled rental charges.
+                      </td>
+                    </tr>
+                  ) : (
+                    schedule.reduce<{ rows: React.ReactNode[]; cum: number }>(
+                      (acc, item) => {
+                        const prevCum = acc.cum;
+                        acc.cum += item.amount;
+                        const covered = fin.totalReceived >= acc.cum - 0.5;
+                        const partial =
+                          !covered && fin.totalReceived > prevCum + 0.5;
+                        const overdue = !covered && item.date < today();
+                        acc.rows.push(
+                          <tr key={`${item.date}-${item.label}`}>
+                            <td className="px-3 py-2 tabular-nums">{item.date}</td>
+                            <td className="px-3 py-2">{item.label}</td>
+                            <td className="px-3 py-2 text-right font-mono tabular-nums">
+                              {fmtMoney(item.amount, cur)}
+                            </td>
+                            <td className="px-3 py-2 text-right">
+                              <StatusLabel
+                                tone={
+                                  covered
+                                    ? 'green'
+                                    : overdue
+                                      ? 'red'
+                                      : partial
+                                        ? 'amber'
+                                        : 'neutral'
+                                }
+                              >
+                                {covered
+                                  ? 'Covered'
+                                  : overdue
+                                    ? 'Overdue'
+                                    : partial
+                                      ? 'Part paid'
+                                      : 'Upcoming'}
+                              </StatusLabel>
+                            </td>
+                          </tr>
+                        );
+                        return acc;
+                      },
+                      { rows: [], cum: 0 }
+                    ).rows
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {subTab === 'payments' && (
+          <div className="space-y-2">
+            {payments.length === 0 ? (
+              <p className="text-xs text-[var(--ui-subtle)] py-4 text-center">
+                No approved payments recorded for this resident yet.
+              </p>
+            ) : (
+              payments.map((p) => (
+                <div
+                  key={p.id}
+                  className={`rounded-lg border border-[var(--ui-border)] p-3 flex flex-wrap items-center justify-between gap-3 ${
+                    p.rev ? 'bg-[var(--ui-surface-subtle)] opacity-75' : 'bg-[var(--ui-surface)]'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div
+                      className={`text-sm font-semibold ${
+                        p.rev ? 'line-through text-[var(--ui-subtle)]' : 'text-[var(--ui-heading)]'
+                      }`}
+                    >
+                      {fmtMoney(p.amt, cur)}{' '}
+                      <span className="font-mono text-xs font-normal text-[var(--ui-muted)]">
+                        · {p.rc}
+                      </span>
+                    </div>
+                    <div className="text-xs text-[var(--ui-muted)] mt-0.5">
+                      {p.date} ·{' '}
+                      {p.type === 'damage'
+                        ? 'Damage payment'
+                        : p.type === 'advance'
+                          ? 'Advance rental'
+                          : p.type === 'refund'
+                            ? 'Refund'
+                            : 'Rental payment'}{' '}
+                      · {p.periodLabel} · {p.ref}
+                    </div>
+                    {p.rev && (
+                      <div className="text-xs text-[#B84B46] dark:text-[#F49B96] mt-0.5">
+                        Reversed on {p.rev.date}: {p.rev.why}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => onOpenReceipt(p)}
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      Receipt
+                    </Button>
+                    {!p.rev && (
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        onClick={() => onReversePayment(p)}
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Reverse
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {subTab === 'damages' && (
+          <div className="space-y-2">
+            {damages.length === 0 ? (
+              <p className="text-xs text-[var(--ui-subtle)] py-4 text-center">
+                No damage charges recorded for this resident.
+              </p>
+            ) : (
+              damages.map((d) => (
+                <div
+                  key={d.id}
+                  className="rounded-lg border border-[var(--ui-border)] p-3 flex items-center justify-between gap-3"
+                >
+                  <div>
+                    <div className="text-sm font-semibold text-[var(--ui-heading)]">
+                      {d.desc}
+                    </div>
+                    <div className="text-xs text-[var(--ui-muted)]">
+                      {d.date} · Recorded by {d.recordedBy}
+                      {d.evidenceNote ? ` · ${d.evidenceNote}` : ''}
+                    </div>
+                  </div>
+                  <div className="font-mono font-bold text-sm tabular-nums text-[#9A631A] dark:text-[#F4C46B]">
+                    {fmtMoney(d.amt, cur)}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {subTab === 'profile' && (
+          <div className="space-y-4 text-xs">
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div className="rounded-lg border border-[var(--ui-border)] p-3.5 space-y-1.5">
+                <div className="font-semibold text-[var(--ui-heading)]">Personal & academic</div>
+                <div>Category: {resident.cat || 'Student'}</div>
+                <div>Phone: {resident.phone || '-'}</div>
+                <div>Email: {resident.email || '-'}</div>
+                {resident.cat !== 'Non-student resident' && (
+                  <>
+                    <div>Institution: {resident.inst || '-'}</div>
+                    <div>Programme: {resident.prog || '-'}</div>
+                    <div>
+                      Level / Stage: {resident.lvl || '-'} · {resident.stg || '-'}
+                    </div>
+                    <div>Reg no.: {resident.reg || '-'}</div>
+                  </>
+                )}
+              </div>
+              <div className="rounded-lg border border-[var(--ui-border)] p-3.5 space-y-1.5">
+                <div className="font-semibold text-[var(--ui-heading)]">Sponsor & next of kin</div>
+                <div>
+                  Sponsor: {resident.sn || '-'} ({resident.srel || '-'})
+                </div>
+                <div>Sponsor phone: {resident.sp1 || '-'}</div>
+                <div>Funding: {resident.fund || '-'}</div>
+                <div className="h-px bg-[var(--ui-divider)] my-1.5" />
+                <div>
+                  Next of kin: {resident.nn || '-'} ({resident.nrel || '-'})
+                </div>
+                <div>NOK phone: {resident.np1 || '-'}</div>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-[var(--ui-border)] p-3.5 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="font-semibold text-[var(--ui-heading)]">
+                  Identity document: {resident.idt || 'Not submitted'}{' '}
+                  {resident.idn ? `(${resident.idn})` : ''}
+                </div>
+                <StatusLabel
+                  tone={
+                    resident.idStatus === 'Verified'
+                      ? 'green'
+                      : resident.idStatus === 'Rejected'
+                        ? 'red'
+                        : 'amber'
+                  }
+                >
+                  {resident.idStatus || 'Pending'}
+                </StatusLabel>
+              </div>
+              {resident.idimg && (
+                <img
+                  src={resident.idimg}
+                  alt="Resident identity document"
+                  className="max-h-52 rounded-lg border border-[var(--ui-border)] object-contain"
+                />
+              )}
+              <div className="flex flex-wrap items-end gap-2">
+                <div className="flex-1 min-w-[200px]">
+                  <Field label="Reason (required for reject / replacement)">
+                    <input
+                      value={idReason}
+                      onChange={(e) => setIdReason(e.target.value)}
+                      placeholder="Optional note"
+                      className={inputCls}
+                    />
+                  </Field>
+                </div>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => setIdStatus('Verified')}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Verify
+                </Button>
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={() => setIdStatus('Rejected')}
+                >
+                  Reject
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setIdStatus('Replacement requested')}
+                >
+                  Request replacement
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Footer Management Actions */}
+        <div className="pt-3 border-t border-[var(--ui-border)] space-y-3">
+          {showSuspendBox && !resident.suspended && (
+            <div className="rounded-lg border border-[#E7C8C6] dark:border-[#6E3532] bg-[#FAE9E8]/60 dark:bg-[#3B1E1D]/70 p-3 flex flex-wrap items-end gap-2">
+              <div className="flex-1 min-w-[180px]">
+                <Field label="Suspension reason (financial history is preserved)">
+                  <input
+                    value={suspendReason}
+                    onChange={(e) => setSuspendReason(e.target.value)}
+                    placeholder="Reason for suspending access"
+                    className={inputCls}
+                  />
+                </Field>
+              </div>
+              <Button variant="danger" size="sm" onClick={toggleSuspend}>
+                Confirm suspend
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setShowSuspendBox(false)}
+              >
+                Cancel
+              </Button>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  onClose();
+                  onEditResident(resident);
+                }}
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                Edit details
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={issuingPw}
+                onClick={issueNewTempPassword}
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                {issuingPw ? 'Issuing & syncing...' : 'New temp password'}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => onOpenPayment('rent', resident.id, true)}
+              >
+                <ShieldAlert className="w-3.5 h-3.5" />
+                Mark pending
+              </Button>
+              {resident.suspended ? (
+                <Button variant="secondary" size="sm" onClick={toggleSuspend}>
+                  <UserCheck className="w-3.5 h-3.5" />
+                  Restore access
+                </Button>
+              ) : (
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={() => setShowSuspendBox(true)}
+                >
+                  <UserX className="w-3.5 h-3.5" />
+                  Suspend access
+                </Button>
+              )}
+            </div>
+            <Button variant="ghost" size="sm" onClick={onClose}>
+              Close
+            </Button>
+          </div>
+        </div>
+      </div>
+    </Modal>
+  );
+};
