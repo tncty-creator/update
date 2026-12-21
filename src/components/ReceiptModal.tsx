@@ -1,6 +1,6 @@
 import React from 'react';
 import { Printer, Download, MessageCircle } from 'lucide-react';
-import { fmtMoney, waLink } from '../lib/constants';
+import { PLAN_LABELS, fmtMoney, waLink } from '../lib/constants';
 import { getResidentFinancials } from '../lib/ledger';
 import { downloadReceiptPdf } from '../lib/pdf';
 import type { HostelState, Payment } from '../types';
@@ -93,17 +93,24 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             </span>
           </div>
           <div className="py-2 flex justify-between gap-4">
-            <span className="text-[#5D6F6C]">Room</span>
-            <span className="font-medium">{room ? room.name : 'Not assigned'}</span>
+            <span className="text-[#5D6F6C]">Room &amp; arrangement</span>
+            <span className="font-medium text-right">
+              {room ? room.name : 'Not assigned'} · {PLAN_LABELS[resident.plan]}
+            </span>
           </div>
           <div className="py-2 flex justify-between gap-4">
             <span className="text-[#5D6F6C]">Purpose</span>
             <span className="font-medium">{purposeLabel}</span>
           </div>
           <div className="py-2 flex justify-between gap-4">
-            <span className="text-[#5D6F6C]">Rental period covered</span>
-            <span className="font-semibold text-[#103F3D]">
-              {payment.periodLabel || state.cfg.sem}
+            <span className="text-[#5D6F6C]">
+              {resident.plan === 'strict' && (payment.type === 'rent' || payment.type === 'advance')
+                ? 'Rental month(s) covered'
+                : 'Rental period covered'}
+            </span>
+            <span className="font-semibold text-[#103F3D] text-right">
+              {payment.periodLabel ||
+                (resident.plan === 'strict' ? payment.date.slice(0, 7) : state.cfg.sem)}
             </span>
           </div>
           <div className="py-2 flex justify-between gap-4">

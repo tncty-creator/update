@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Eye,
   EyeOff,
@@ -15,9 +15,9 @@ import {
   FUNDING_SOURCES,
   ID_TYPES,
   STUDY_STAGES,
-  genOtp,
   hashPw,
   isPwStrong,
+  parseAcademicYearFromStage,
   today,
   uid,
 } from '../lib/constants';
@@ -67,11 +67,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [showPw, setShowPw] = useState(false);
   const [error, setError] = useState('');
 
-  // Public self-registration modal state
+  // Public self-registration modal state (Admin-approval workflow — no simulated OTP)
   const [regOpen, setRegOpen] = useState(false);
   const [regStep, setRegStep] = useState(1);
   const [regData, setRegData] = useState({
     name: '',
+    preferredName: '',
     dob: '',
     address: '',
     email: '',
@@ -100,13 +101,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
     ne: '',
     consent: 'No' as 'Yes' | 'No',
   });
-  const [otpEmail, setOtpEmail] = useState('');
-  const [otpWa, setOtpWa] = useState('');
-  const [genEmailOtp, setGenEmailOtp] = useState('');
-  const [genWaOtp, setGenWaOtp] = useState('');
-  const [emailVerified, setEmailVerified] = useState(false);
-  const [waVerified, setWaVerified] = useState(false);
   const [regError, setRegError] = useState('');
+
+  // Account activation modal (secure activation code / link flow)
+  const [actOpen, setActOpen] = useState(false);
+  const [actIdentifier, setActIdentifier] = useState('');
+  const [actCode, setActCode] = useState('');
+  const [actPw, setActPw] = useState('');
+  const [actPw2, setActPw2] = useState('');
+  const [actBusy, setActBusy] = useState(false);
+  const [actError, setActError] = useState('');
 
   // Secure Google-verified Forgot Password modal
   const [fpOpen, setFpOpen] = useState(false);
@@ -118,6 +122,21 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [fpNewPw2, setFpNewPw2] = useState('');
   const [fpBusy, setFpBusy] = useState(false);
   const [fpError, setFpError] = useState('');
+
+  // Auto-open activation modal if user visited an activation link (?activate=...&u=...)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('activate');
+    const u = params.get('u');
+    if (code) {
+      setRoleTab('student');
+      setActCode(code.trim().toUpperCase());
+      if (u) setActIdentifier(u.trim());
+      setActError('');
+      setActOpen(true);
+    }
+  }, []);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -169,6 +188,22 @@ export const LoginView: React.FC<LoginViewProps> = ({
       return;
     }
 
+    const byIdentifier = state.students.find((s) => {
+      const sDigits = (s.phone || '').replace(/\D/g, '');
+      return (
+        (digits && sDigits === digits) ||
+        (s.email || '').toLowerCase() === u ||
+        (s.un || '').toLowerCase() === u
+      );
+    });
+
+    if (byIdentifier && byIdentifier.activated === false) {
+      setError(
+        'This approved account is not activated yet. Click "Activate approved account" below and enter the activation code sent by the administrator (or tap "Continue with Google").'
+      );
+      return;
+    }
+
     const match = state.students.find((s) => {
       if (!s.pin || hashPw(password) !== s.pin) return false;
       const sDigits = (s.phone || '').replace(/\D/g, '');
@@ -210,12 +245,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const openRegModal = () => {
     setRegStep(1);
     setRegError('');
-    setEmailVerified(false);
-    setWaVerified(false);
-    setOtpEmail('');
-    setOtpWa('');
-    setGenEmailOtp(genOtp());
-    setGenWaOtp(genOtp());
     setRegOpen(true);
   };
 
@@ -258,23 +287,36 @@ export const LoginView: React.FC<LoginViewProps> = ({
         setRegError('Enter a valid WhatsApp phone number.');
         return;
       }
-      const dupStudent = state.students.some(
-        (s) =>
-          !s.former &&
-          ((s.phone || '').replace(/\D/g, '') === ph ||
-            (s.email || '').toLowerCase() === em)
+      // Strict uniqueness check across ALL resident records (active, former, suspended) & pending regs
+      const existingEmailStudent = state.students.find(
+        (s) => (s.email || '').toLowerCase() === em
       );
-      const dupReg = state.regs.some(
-        (r) =>
-          r.st === 'Awaiting approval' &&
-          (r.wa.replace(/\D/g, '') === ph || r.email.toLowerCase() === em)
-      );
-      if (dupStudent || dupReg) {
-        setRegError('An account or pending request already exists for these contact details.');
+      if (existingEmailStudent) {
+        setRegError(
+          existingEmailStudent.former || existingEmailStudent.suspended
+            ? 'This email belongs to a previous or suspended resident record. Contact the hostel administrator to reactivate or restore your permanent account instead of creating a duplicate.'
+            : 'An account already exists with this email address. Please sign in or reset your password.'
+        );
         return;
       }
-      if (!emailVerified || !waVerified) {
-        setRegError('Please verify both your email and WhatsApp verification codes.');
+      const existingPhoneStudent = state.students.find(
+        (s) => (s.phone || '').replace(/\D/g, '') === ph
+      );
+      if (existingPhoneStudent) {
+        setRegError(
+          'A resident profile already exists with this phone number. Sign in or contact the administrator.'
+        );
+        return;
+      }
+      const dupReg = state.regs.some(
+        (r) =>
+          (r.st === 'Awaiting approval' || r.st === 'Info requested') &&
+          (r.wa.replace(/\D/g, '') === ph || r.email.toLowerCase() === em)
+      );
+      if (dupReg) {
+        setRegError(
+          'An application is already awaiting administrator review for these contact details.'
+        );
         return;
       }
       setRegStep(3);
@@ -308,29 +350,144 @@ export const LoginView: React.FC<LoginViewProps> = ({
   };
 
   const submitRegistration = () => {
+    const cleanEmail = regData.email.trim().toLowerCase();
+    const cleanName = regData.name.trim();
+    const nowIso = new Date().toISOString();
+    const academicYear =
+      regData.cat === 'Student'
+        ? parseAcademicYearFromStage(regData.stg)
+        : undefined;
     const ok = updateState((d) => {
       d.regs.push({
         id: `reg_${uid()}`,
         ...regData,
-        email: regData.email.trim().toLowerCase(),
-        emailVerified,
-        waVerified,
+        name: cleanName,
+        preferredName: regData.preferredName.trim() || undefined,
+        email: cleanEmail,
+        academicYear,
         date: today(),
         st: 'Awaiting approval',
+        history: [
+          {
+            at: nowIso,
+            by: cleanName,
+            action: 'Submitted',
+            note: 'Self-registration submitted for administrator review.',
+          },
+        ],
       });
       d.log.push({
-        t: new Date().toISOString(),
-        m: `Self-registration submitted: ${regData.name} (${regData.cat})`,
-        actor: regData.name,
+        t: nowIso,
+        m: `Self-registration submitted for review: ${cleanName} (${regData.cat})`,
+        actor: cleanName,
         cat: 'Resident',
       });
     });
     if (ok) {
       setRegOpen(false);
       notify(
-        `Registration submitted. Once admitted, login details will be sent by ${regData.pref}.`,
+        `Application submitted for administrator review. Once approved and assigned a room, your activation details will be sent via ${regData.pref}.`,
         'success'
       );
+    }
+  };
+
+  const handleActivateAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (actBusy) return;
+    setActError('');
+    const u = actIdentifier.trim().toLowerCase();
+    const digits = u.replace(/\D/g, '');
+    const code = actCode.trim().toUpperCase();
+    if (!u || !code) {
+      setActError('Enter your username or email and your activation code.');
+      return;
+    }
+
+    const match = state.students.find((s) => {
+      const sDigits = (s.phone || '').replace(/\D/g, '');
+      return (
+        (s.un || '').toLowerCase() === u ||
+        (s.email || '').toLowerCase() === u ||
+        (digits && sDigits === digits)
+      );
+    });
+
+    if (!match) {
+      setActError(
+        'No approved resident profile matches those details on this device. Ensure the administrator has approved your account or tap "Continue with Google".'
+      );
+      return;
+    }
+    if (match.suspended || match.former) {
+      setActError(
+        'This account is not eligible for activation. Contact the hostel administrator.'
+      );
+      return;
+    }
+    if (match.activated !== false) {
+      setActError('This account is already active. Please sign in with your password.');
+      return;
+    }
+    if (!match.actTokenHash || hashPw(code) !== match.actTokenHash) {
+      setActError('Invalid activation code. Double-check the code sent by the administrator.');
+      return;
+    }
+    if (match.actExp && today() > match.actExp) {
+      setActError('This activation code has expired. Ask the administrator to issue a fresh activation link.');
+      return;
+    }
+    if (!isPwStrong(actPw)) {
+      setActError('Use at least 8 characters with both letters and numbers.');
+      return;
+    }
+    if (actPw !== actPw2) {
+      setActError('The new passwords do not match.');
+      return;
+    }
+
+    setActBusy(true);
+    try {
+      const mutate = (d: HostelState) => {
+        const target = d.students.find((x) => x.id === match.id);
+        if (target) {
+          target.pin = hashPw(actPw);
+          target.activated = true;
+          target.must = false;
+          delete target.actTokenHash;
+          delete target.actExp;
+          d.log.push({
+            t: new Date().toISOString(),
+            m: `Resident account activated by ${target.name} (${target.un})`,
+            actor: target.name,
+            cat: 'Security',
+          });
+        }
+      };
+
+      const outcome = updateStateAndSync
+        ? await updateStateAndSync(mutate)
+        : {
+            localOk: updateState(mutate),
+            cloudStatus: 'local_only' as const,
+            message: 'Activated locally.',
+          };
+
+      if (!outcome.localOk) {
+        setActError(outcome.message || 'Could not activate account.');
+        return;
+      }
+
+      if (typeof window !== 'undefined' && window.location.search.includes('activate=')) {
+        const cleanUrl = `${window.location.pathname}${window.location.hash || ''}`;
+        window.history.replaceState({}, '', cleanUrl);
+      }
+      setActOpen(false);
+      clearFailedAuthAttempts();
+      notify(`Welcome, ${match.preferredName || match.name}! Account activated.`, 'success');
+      onLogin({ role: 'student', id: match.id, verifiedFactors: 1 });
+    } finally {
+      setActBusy(false);
     }
   };
 
@@ -589,6 +746,17 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      setActIdentifier(identifier);
+                      setActError('');
+                      setActOpen(true);
+                    }}
+                    className="font-semibold text-[var(--ui-heading)] hover:text-[var(--ui-accent)] hover:underline cursor-pointer"
+                  >
+                    Activate account
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
                       setFpStage('lookup');
                       setFpError('');
                       setFpOpen(true);
@@ -663,7 +831,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
         subtitle={
           [
             'Personal information',
-            'Contact details & verification',
+            'Contact details & approval notice',
             'Student or non-student details',
             'Identity document verification',
             'Sponsor & next of kin',
@@ -687,14 +855,24 @@ export const LoginView: React.FC<LoginViewProps> = ({
         <div className="space-y-4">
           {regStep === 1 && (
             <>
-              <Field label="Full name *">
-                <input
-                  value={regData.name}
-                  onChange={(e) => setRegData({ ...regData, name: e.target.value })}
-                  placeholder="Enter your full legal name"
-                  className={inputCls}
-                />
-              </Field>
+              <div className="grid sm:grid-cols-2 gap-3">
+                <Field label="Full legal name *">
+                  <input
+                    value={regData.name}
+                    onChange={(e) => setRegData({ ...regData, name: e.target.value })}
+                    placeholder="Enter your full legal name"
+                    className={inputCls}
+                  />
+                </Field>
+                <Field label="Preferred first name (for greetings)">
+                  <input
+                    value={regData.preferredName}
+                    onChange={(e) => setRegData({ ...regData, preferredName: e.target.value })}
+                    placeholder="e.g. Chiko (optional)"
+                    className={inputCls}
+                  />
+                </Field>
+              </div>
               <div className="grid sm:grid-cols-2 gap-3">
                 <Field label="Date of birth">
                   <input
@@ -742,7 +920,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     value={regData.email}
                     onChange={(e) => {
                       setRegData({ ...regData, email: e.target.value });
-                      setEmailVerified(false);
                     }}
                     placeholder="name@email.com"
                     className={inputCls}
@@ -754,7 +931,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     value={regData.wa}
                     onChange={(e) => {
                       setRegData({ ...regData, wa: e.target.value });
-                      setWaVerified(false);
                     }}
                     placeholder="0991234567"
                     className={inputCls}
@@ -762,71 +938,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 </Field>
               </div>
 
-              <div className="rounded-lg border border-[#E6D5AE] dark:border-[#6E5322] bg-[#FCF7EC] dark:bg-[#3A2B12] p-3 text-xs text-[#7D5E23] dark:text-[#F4C46B]">
-                Local preview notice: automated email/WhatsApp OTP delivery requires a live backend gateway. Use the codes shown below to verify both channels independently:
-                <div className="mt-1.5 font-mono font-semibold text-[var(--ui-heading)]">
-                  Email code: {genEmailOtp} · WhatsApp code: {genWaOtp}
+              <div className="rounded-lg border border-[var(--ui-border-strong)] bg-[var(--ui-surface-subtle)] p-3.5 text-xs text-[var(--ui-muted)] leading-relaxed space-y-1">
+                <div className="font-semibold text-[var(--ui-heading)]">
+                  Administrator approval required
                 </div>
-              </div>
-
-              <div className="grid sm:grid-cols-2 gap-3">
-                <div className="space-y-2">
-                  <Field label="Email verification code">
-                    <input
-                      inputMode="numeric"
-                      value={otpEmail}
-                      onChange={(e) => setOtpEmail(e.target.value)}
-                      placeholder="6-digit code"
-                      disabled={emailVerified}
-                      className={inputCls}
-                    />
-                  </Field>
-                  {emailVerified ? (
-                    <span className="inline-flex items-center gap-1 text-xs font-medium text-[#226B4C] dark:text-[#7AD3A8]">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> Email verified
-                    </span>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => {
-                        if (otpEmail.trim() === genEmailOtp) setEmailVerified(true);
-                        else setRegError('Email code does not match.');
-                      }}
-                    >
-                      Verify email
-                    </Button>
-                  )}
-                </div>
-
-                <div className="space-y-2">
-                  <Field label="WhatsApp verification code">
-                    <input
-                      inputMode="numeric"
-                      value={otpWa}
-                      onChange={(e) => setOtpWa(e.target.value)}
-                      placeholder="6-digit code"
-                      disabled={waVerified}
-                      className={inputCls}
-                    />
-                  </Field>
-                  {waVerified ? (
-                    <span className="inline-flex items-center gap-1 text-xs font-medium text-[#226B4C] dark:text-[#7AD3A8]">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> WhatsApp verified
-                    </span>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => {
-                        if (otpWa.trim() === genWaOtp) setWaVerified(true);
-                        else setRegError('WhatsApp code does not match.');
-                      }}
-                    >
-                      Verify WhatsApp
-                    </Button>
-                  )}
-                </div>
+                <p>
+                  Your contact details and identity document will be reviewed directly by the hostel administrator. Your account remains pending until approved, after which you will receive a 7-day activation link/code to set your own password (or you may sign in with your matching Google email).
+                </p>
               </div>
 
               <Field label="Preferred channel for login & account alerts">
@@ -1056,7 +1174,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
           {regStep === 6 && (
             <div className="space-y-3 text-sm">
               <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-subtle)] p-4 space-y-1.5">
-                <div className="font-semibold text-[var(--ui-heading)]">{regData.name}</div>
+                <div className="font-semibold text-[var(--ui-heading)]">
+                  {regData.name}
+                  {regData.preferredName.trim() ? ` (${regData.preferredName.trim()})` : ''}
+                </div>
                 <div className="text-xs text-[var(--ui-muted)]">
                   {regData.cat} · {regData.email} · {regData.wa}
                 </div>
@@ -1214,6 +1335,71 @@ export const LoginView: React.FC<LoginViewProps> = ({
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* Secure Account Activation Modal */}
+      <Modal
+        open={actOpen}
+        onClose={() => !actBusy && setActOpen(false)}
+        title="Activate resident account"
+        subtitle="Enter the activation code sent after administrator approval and choose your password."
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleActivateAccount} className="space-y-4">
+          <Field label="Username, WhatsApp number, or email *">
+            <input
+              value={actIdentifier}
+              onChange={(e) => setActIdentifier(e.target.value)}
+              placeholder="e.g. TNC-0005 or your email"
+              className={inputCls}
+            />
+          </Field>
+          <Field label="Activation code *">
+            <input
+              value={actCode}
+              onChange={(e) => setActCode(e.target.value.toUpperCase())}
+              placeholder="ACT-XXXX-XXXX"
+              className={`${inputCls} font-mono tracking-wider uppercase`}
+            />
+          </Field>
+          <Field label="Choose your password (8+ chars, letters & numbers) *">
+            <input
+              type="password"
+              value={actPw}
+              onChange={(e) => setActPw(e.target.value)}
+              placeholder="Create a strong password"
+              className={inputCls}
+            />
+          </Field>
+          <Field label="Confirm password *">
+            <input
+              type="password"
+              value={actPw2}
+              onChange={(e) => setActPw2(e.target.value)}
+              placeholder="Repeat password"
+              className={inputCls}
+            />
+          </Field>
+          {actError && (
+            <div className="rounded-lg border border-[#E7C8C6] dark:border-[#6E3532] bg-[#FAE9E8] dark:bg-[#3B1E1D] px-3 py-2 text-xs font-medium text-[#A23B36] dark:text-[#F49B96]">
+              {actError}
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-2 border-t border-[var(--ui-border)]">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={actBusy}
+              onClick={() => setActOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={actBusy}>
+              <KeyRound className="w-4 h-4" />
+              {actBusy ? 'Activating...' : 'Activate & sign in'}
+            </Button>
+          </div>
+        </form>
       </Modal>
     </div>
   );

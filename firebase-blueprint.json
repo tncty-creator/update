@@ -48,6 +48,13 @@
         "adminName": { "type": "string", "maxLength": 120 },
         "adminPhoto": { "type": "string", "maxLength": 65000 },
         "adminTheme": { "type": "object", "description": "Administrator light/dark mode and custom interface color preferences." },
+        "honoursNickname": { "type": "string", "maxLength": 60 },
+        "cohortNames": { "type": "object", "description": "Editable year-of-study (Years 1-5) cohort names and postgraduate level labels." },
+        "bibleTranslation": { "type": "string", "maxLength": 32 },
+        "greetingFrequency": { "type": "string", "enum": ["every_login", "once_per_day", "off"] },
+        "welcomeCampaignEnabled": { "type": "boolean" },
+        "semesterWelcomeDays": { "type": "number" },
+        "disabledGreetingIds": { "type": "array", "description": "Disabled built-in greeting IDs (max 300)." },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "shortName", "cur", "sem", "start", "end", "sid", "rS", "rD", "rM", "termsV", "updatedAt"]
@@ -73,12 +80,21 @@
         "ownerUid": { "type": "string", "maxLength": 128 },
         "un": { "type": "string", "minLength": 1, "maxLength": 32 },
         "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "preferredName": { "type": "string", "maxLength": 80 },
         "phone": { "type": "string", "maxLength": 40 },
         "email": { "type": "string", "maxLength": 200 },
         "room": { "type": "string", "maxLength": 128 },
         "rentalRate": { "type": "number" },
         "plan": { "type": "string", "enum": ["full", "twice", "monthly", "strict", "special"] },
         "since": { "type": "string", "maxLength": 20 },
+        "departureDate": { "type": "string", "maxLength": 20 },
+        "clearanceStatus": { "type": "string", "enum": ["Cleared", "Outstanding balance"] },
+        "stayHistory": { "type": "array", "description": "Accommodation history per semester (max 30)." },
+        "activated": { "type": "boolean" },
+        "actTokenHash": { "type": "string", "maxLength": 128 },
+        "actExp": { "type": "string", "maxLength": 20 },
+        "academicYear": { "type": "number" },
+        "academicYearUpdatedAt": { "type": "string", "maxLength": 20 },
         "pin": { "type": "string", "maxLength": 128 },
         "photo": { "type": "string", "maxLength": 65000 },
         "theme": { "type": "object", "description": "Resident light/dark mode and custom interface color preferences." },
@@ -251,12 +267,17 @@
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerUid": { "type": "string", "maxLength": 128 },
         "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "preferredName": { "type": "string", "maxLength": 80 },
         "email": { "type": "string", "maxLength": 200 },
         "wa": { "type": "string", "maxLength": 40 },
         "cat": { "type": "string", "enum": ["Student", "Non-student resident"] },
+        "academicYear": { "type": "number" },
         "pref": { "type": "string", "enum": ["WhatsApp", "Email"] },
         "date": { "type": "string", "maxLength": 20 },
-        "st": { "type": "string", "enum": ["Awaiting approval", "Approved", "Rejected", "Info requested"] }
+        "st": { "type": "string", "enum": ["Awaiting approval", "Approved", "Rejected", "Info requested"] },
+        "reviewedAt": { "type": "string", "maxLength": 40 },
+        "reviewedBy": { "type": "string", "maxLength": 120 },
+        "history": { "type": "array", "description": "Approval workflow history (max 20)." }
       },
       "required": ["id", "name", "email", "wa", "cat", "pref", "date", "st"]
     },
@@ -300,6 +321,204 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["totpEnabled", "factor3Enabled", "autoLockMinutes", "updatedAt"]
+    },
+    "GreetingMessage": {
+      "title": "GreetingMessage",
+      "description": "Custom or overridden cultural greeting / 14-day semester campaign message.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "category": { "type": "string", "maxLength": 60 },
+        "language": { "type": "string", "maxLength": 40 },
+        "period": { "type": "string", "enum": ["any", "morning", "afternoon", "evening"] },
+        "academicYear": { "type": "number" },
+        "targetGroup": { "type": "string", "enum": ["all", "undergraduate", "postgraduate", "staff"] },
+        "attribution": { "type": "string", "maxLength": 160 },
+        "enabled": { "type": "boolean" },
+        "isCampaign": { "type": "boolean" },
+        "scheduledStart": { "type": "string", "maxLength": 20 },
+        "scheduledEnd": { "type": "string", "maxLength": 20 },
+        "custom": { "type": "boolean" }
+      },
+      "required": ["id", "text", "category", "language", "period", "enabled"]
+    },
+    "RoomInventoryTemplate": {
+      "title": "RoomInventoryTemplate",
+      "description": "Default or room-specific inventory checklist template.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "items": { "type": "array", "description": "Up to 40 room inventory checklist items." },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "roomId", "name", "items", "updatedAt"]
+    },
+    "InventoryInspection": {
+      "title": "InventoryInspection",
+      "description": "Resident check-in or check-out room inventory inspection record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["check_in", "check_out"] },
+        "sid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 200 },
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "semId": { "type": "number" },
+        "templateId": { "type": "string", "maxLength": 128 },
+        "residentConfirmed": { "type": "boolean" },
+        "submittedAt": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["Submitted", "Under Review", "Resolved"] },
+        "items": { "type": "array", "description": "Up to 40 inspected items with declarations." },
+        "summaryNote": { "type": "string", "maxLength": 1000 }
+      },
+      "required": ["id", "type", "sid", "roomId", "semId", "residentConfirmed", "submittedAt", "status", "items"]
+    },
+    "HostelAsset": {
+      "title": "HostelAsset",
+      "description": "Tracked hostel fixed asset / equipment register entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assetNo": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "qty": { "type": "number" },
+        "purchaseDate": { "type": "string", "maxLength": 20 },
+        "purchasePrice": { "type": "number" },
+        "supplier": { "type": "string", "maxLength": 120 },
+        "serialNo": { "type": "string", "maxLength": 120 },
+        "warranty": { "type": "string", "maxLength": 120 },
+        "location": { "type": "string", "maxLength": 120 },
+        "condition": { "type": "string", "enum": ["New", "Good", "Fair", "Damaged", "Needs Replacement"] },
+        "status": { "type": "string", "enum": ["Active", "In Repair", "Transferred", "Missing", "Disposed"] },
+        "photo": { "type": "string", "maxLength": 65000 },
+        "receiptNote": { "type": "string", "maxLength": 300 },
+        "history": { "type": "array", "description": "Asset lifecycle history (max 50)." }
+      },
+      "required": ["id", "assetNo", "name", "category", "qty", "purchaseDate", "purchasePrice", "location", "condition", "status"]
+    },
+    "ConsumableItem": {
+      "title": "ConsumableItem",
+      "description": "Hostel consumable supply stock item.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "openingStock": { "type": "number" },
+        "currentStock": { "type": "number" },
+        "reorderThreshold": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "name", "category", "unit", "openingStock", "currentStock", "reorderThreshold", "updatedAt"]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Append-only stock movement record for consumables.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "consumableId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "itemName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "date": { "type": "string", "maxLength": 20 },
+        "type": { "type": "string", "enum": ["Purchase", "Received", "Issued", "Adjustment"] },
+        "qtyDelta": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "note": { "type": "string", "maxLength": 400 },
+        "recordedBy": { "type": "string", "maxLength": 80 }
+      },
+      "required": ["id", "consumableId", "itemName", "date", "type", "qtyDelta", "balanceAfter", "note", "recordedBy"]
+    },
+    "MaintenanceTask": {
+      "title": "MaintenanceTask",
+      "description": "Maintenance / repair request or scheduled task reported by resident or admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "roomId": { "type": "string", "maxLength": 128 },
+        "sid": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 200 },
+        "reportedBy": { "type": "string", "enum": ["admin", "resident"] },
+        "priority": { "type": "string", "enum": ["Low", "Medium", "High", "Urgent"] },
+        "status": { "type": "string", "enum": ["Open", "In Progress", "Completed", "Deferred"] },
+        "description": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "resolutionNote": { "type": "string", "maxLength": 600 },
+        "wearAndTear": { "type": "boolean" },
+        "inspectionId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "title", "category", "reportedBy", "priority", "status", "description", "createdAt", "updatedAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "Persistent role-scoped in-app notification with deduplication key.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientRole": { "type": "string", "enum": ["admin", "resident"] },
+        "sid": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 200 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "body": { "type": "string", "maxLength": 600 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "linkTab": { "type": "string", "maxLength": 40 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "dedupeKey": { "type": "string", "minLength": 1, "maxLength": 180 }
+      },
+      "required": ["id", "recipientRole", "title", "body", "category", "read", "createdAt", "dedupeKey"]
+    },
+    "HostelEvent": {
+      "title": "HostelEvent",
+      "description": "Official hostel announcement, meeting, maintenance event, or verified university academic/exam date.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "date": { "type": "string", "maxLength": 20 },
+        "endDate": { "type": "string", "maxLength": 20 },
+        "startTime": { "type": "string", "maxLength": 16 },
+        "endTime": { "type": "string", "maxLength": 16 },
+        "location": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "academicYear": { "type": "number" },
+        "createdBy": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "title", "category", "date", "createdBy", "updatedAt"]
+    },
+    "PlannerItem": {
+      "title": "PlannerItem",
+      "description": "Strictly private resident note, to-do, study schedule, or personal reminder accessible solely to the owning resident.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 200 },
+        "sid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["Note", "To-Do", "Assignment", "Exam", "Study Schedule", "Personal Reminder"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "details": { "type": "string", "maxLength": 2000 },
+        "date": { "type": "string", "maxLength": 20 },
+        "time": { "type": "string", "maxLength": 16 },
+        "recurring": { "type": "string", "enum": ["none", "daily", "weekly", "monthly"] },
+        "completed": { "type": "boolean" },
+        "reminderEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "ownerUid", "sid", "kind", "title", "date", "recurring", "completed", "reminderEnabled", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -370,6 +589,46 @@
     "/security/{uid}": {
       "schema": { "$ref": "#/entities/OwnerSecurity" },
       "description": "Private owner-only 2-way and 3-way verification configuration."
+    },
+    "/greetings/{greetingId}": {
+      "schema": { "$ref": "#/entities/GreetingMessage" },
+      "description": "Custom and admin-edited cultural greetings & semester campaign messages."
+    },
+    "/inventoryTemplates/{tplId}": {
+      "schema": { "$ref": "#/entities/RoomInventoryTemplate" },
+      "description": "Room inventory checklist templates."
+    },
+    "/inventoryInspections/{inspId}": {
+      "schema": { "$ref": "#/entities/InventoryInspection" },
+      "description": "Resident check-in and check-out inventory inspections."
+    },
+    "/assets/{assetId}": {
+      "schema": { "$ref": "#/entities/HostelAsset" },
+      "description": "Hostel fixed asset register."
+    },
+    "/consumables/{itemId}": {
+      "schema": { "$ref": "#/entities/ConsumableItem" },
+      "description": "Consumables and cleaning supplies stock."
+    },
+    "/stockMovements/{movId}": {
+      "schema": { "$ref": "#/entities/StockMovement" },
+      "description": "Consumable stock movement audit records."
+    },
+    "/maintenanceTasks/{taskId}": {
+      "schema": { "$ref": "#/entities/MaintenanceTask" },
+      "description": "Resident and administrator maintenance tasks."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "Persistent role-scoped notifications."
+    },
+    "/hostelEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/HostelEvent" },
+      "description": "Official hostel calendar and academic calendar events."
+    },
+    "/plannerItems/{itemId}": {
+      "schema": { "$ref": "#/entities/PlannerItem" },
+      "description": "Strictly private resident My Planner items (no admin read/write access)."
     }
   }
 }

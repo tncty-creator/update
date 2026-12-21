@@ -17,6 +17,7 @@ import {
   resolveTheme,
   switchThemeMode,
 } from '../lib/theme';
+import { humanizeSyncError } from '../lib/firebase';
 import type { InterfaceThemePrefs, SyncOutcome, ThemeMode } from '../types';
 import { Button, Field, ProfileAvatar, inputCls } from './ui';
 
@@ -94,21 +95,46 @@ export const CustomizationPanel: React.FC<CustomizationPanelProps> = ({
   } | null>(null);
 
   const savedThemeRef = useRef<InterfaceThemePrefs>(resolveTheme(initialTheme));
+  const savedThemeJsonRef = useRef<string>(JSON.stringify(resolveTheme(initialTheme)));
+  const prevDisplayNameRef = useRef<string>(displayName);
+  const prevInitialPhotoRef = useRef<string>(initialPhoto);
+  const accountKey = `${role}:${subtitle}`;
+  const prevAccountKeyRef = useRef<string>(accountKey);
   const savedOnUnmountRef = useRef(true);
 
   useEffect(() => {
-    setNameDraft(displayName);
-  }, [displayName]);
+    if (prevAccountKeyRef.current !== accountKey) {
+      prevAccountKeyRef.current = accountKey;
+      prevDisplayNameRef.current = displayName;
+      prevInitialPhotoRef.current = initialPhoto;
+      const resolved = resolveTheme(initialTheme);
+      savedThemeRef.current = resolved;
+      savedThemeJsonRef.current = JSON.stringify(resolved);
+      setNameDraft(displayName);
+      setPhotoDraft(initialPhoto);
+      setThemeDraft(resolved);
+      setSaveNotice(null);
+      return;
+    }
 
-  useEffect(() => {
-    setPhotoDraft(initialPhoto);
-  }, [initialPhoto]);
+    if (prevDisplayNameRef.current !== displayName) {
+      prevDisplayNameRef.current = displayName;
+      setNameDraft(displayName);
+    }
 
-  useEffect(() => {
+    if (prevInitialPhotoRef.current !== initialPhoto) {
+      prevInitialPhotoRef.current = initialPhoto;
+      setPhotoDraft(initialPhoto);
+    }
+
     const resolved = resolveTheme(initialTheme);
-    savedThemeRef.current = resolved;
-    setThemeDraft(resolved);
-  }, [initialTheme]);
+    const nextJson = JSON.stringify(resolved);
+    if (savedThemeJsonRef.current !== nextJson) {
+      savedThemeRef.current = resolved;
+      savedThemeJsonRef.current = nextJson;
+      setThemeDraft(resolved);
+    }
+  }, [accountKey, displayName, initialPhoto, initialTheme]);
 
   // Apply live preview when editing; revert if user leaves without saving
   useEffect(() => {
@@ -184,11 +210,17 @@ export const CustomizationPanel: React.FC<CustomizationPanelProps> = ({
         theme: themeDraft,
       });
       if (!outcome.localOk) {
-        setSaveNotice({ tone: 'error', text: outcome.message });
+        setSaveNotice({ tone: 'error', text: humanizeSyncError(outcome.message) });
         return;
       }
       savedOnUnmountRef.current = true;
       savedThemeRef.current = themeDraft;
+      savedThemeJsonRef.current = JSON.stringify(themeDraft);
+      prevInitialPhotoRef.current = photoDraft;
+      if (role === 'admin') {
+        prevDisplayNameRef.current = nameDraft.trim() || 'Administrator';
+      }
+      onRevertPreview();
       if (outcome.cloudStatus === 'synced') {
         setSaveNotice({
           tone: 'success',
@@ -208,7 +240,7 @@ export const CustomizationPanel: React.FC<CustomizationPanelProps> = ({
               : 'Saved on this device. Connect Google Cloud Sync to sync across devices.',
         });
       } else {
-        setSaveNotice({ tone: 'error', text: outcome.message });
+        setSaveNotice({ tone: 'error', text: humanizeSyncError(outcome.message) });
       }
     } finally {
       setSaving(false);
@@ -262,7 +294,7 @@ export const CustomizationPanel: React.FC<CustomizationPanelProps> = ({
       {saveNotice && (
         <div
           role="status"
-          className={`rounded-xl border px-4 py-3 text-xs font-medium ${
+          className={`rounded-xl border px-4 py-3 text-xs font-medium flex items-center justify-between gap-3 ${
             saveNotice.tone === 'success'
               ? 'bg-[#E6F4ED] dark:bg-[#173528] border-[#CBE4D7] dark:border-[#2B5E47] text-[#226B4C] dark:text-[#7AD3A8]'
               : saveNotice.tone === 'warning'
@@ -270,7 +302,17 @@ export const CustomizationPanel: React.FC<CustomizationPanelProps> = ({
                 : 'bg-[#FAE9E8] dark:bg-[#3B1E1D] border-[#E7C8C6] dark:border-[#6E3532] text-[#A23B36] dark:text-[#F49B96]'
           }`}
         >
-          {saveNotice.text}
+          <div className="flex-1">
+            {saveNotice.text}
+          </div>
+          <button
+            type="button"
+            onClick={() => setSaveNotice(null)}
+            className="text-xs font-semibold underline opacity-75 hover:opacity-100 cursor-pointer ml-3 shrink-0"
+            title="Dismiss notice"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 

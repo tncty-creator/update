@@ -1,12 +1,14 @@
 import { today } from './constants';
 import type {
   AuthSession,
+  HostelConfig,
   HostelState,
   PersistedSession,
 } from '../types';
 
 export const SESSION_STORAGE_KEY = 'tncty_session_v1';
 export const PENDING_RESIDENT_SYNC_KEY = 'tncty_pending_resident_sync_v1';
+export const PENDING_ADMIN_CFG_KEY = 'tncty_pending_admin_cfg_v1';
 
 const ACTIVITY_TOUCH_INTERVAL_MS = 15_000;
 let lastTouchWriteMs = 0;
@@ -247,6 +249,40 @@ export function clearPendingResidentLocalEdit(residentId?: string): void {
     } else {
       localStorage.setItem(PENDING_RESIDENT_SYNC_KEY, JSON.stringify(all));
     }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export type PendingAdminConfigPatch = Partial<Omit<HostelConfig, 'ah'>>;
+
+export function loadPendingAdminLocalConfig(): PendingAdminConfigPatch | null {
+  try {
+    const raw = localStorage.getItem(PENDING_ADMIN_CFG_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PendingAdminConfigPatch;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function recordPendingAdminLocalConfigEdit(
+  patch: PendingAdminConfigPatch
+): void {
+  if (!patch || Object.keys(patch).length === 0) return;
+  try {
+    const prev = loadPendingAdminLocalConfig() || {};
+    const merged: PendingAdminConfigPatch = { ...prev, ...patch };
+    localStorage.setItem(PENDING_ADMIN_CFG_KEY, JSON.stringify(merged));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearPendingAdminLocalConfigEdit(): void {
+  try {
+    localStorage.removeItem(PENDING_ADMIN_CFG_KEY);
   } catch {
     // Ignore storage errors
   }

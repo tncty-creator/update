@@ -24,6 +24,7 @@ import {
   forcePushConflictVersion,
   getPendingSyncCount,
   googleProvider,
+  humanizeSyncError,
   isQuotaExceededError,
   isTransientNetworkError,
   pullCloudState,
@@ -34,27 +35,37 @@ import {
   type ExecuteSyncResult,
 } from './lib/firebase';
 import {
+  clearPendingAdminLocalConfigEdit,
   clearPendingResidentLocalEdit,
   clearPersistedSession,
+  loadPendingAdminLocalConfig,
   loadPendingResidentLocalEdits,
   loadPersistedSession,
+  recordPendingAdminLocalConfigEdit,
   recordPendingResidentLocalEdit,
   savePersistedSession,
+  SESSION_STORAGE_KEY,
   touchPersistedSessionActivity,
   validateAndRestoreSession,
+  type PendingAdminConfigPatch,
 } from './lib/session';
-import { buildSampleState, loadState, saveState } from './lib/storage';
+import { buildSampleState, loadState, saveState, STORAGE_KEY } from './lib/storage';
 import {
+  BASELINE_STORAGE_KEY,
   computeResidentSelfServicePatch,
   docBaselineKey,
+  invalidateSyncStoreCache,
   loadCloudBaseline,
   loadSyncQueue,
   normalizeComparable,
   saveCloudBaseline,
   saveSyncQueue,
+  shallowJsonEq,
+  SYNC_QUEUE_STORAGE_KEY,
 } from './lib/syncStore';
 import {
   applyThemeToDocument,
+  getDefaultTheme,
   loadDeviceTheme,
 } from './lib/theme';
 import type {
@@ -98,27 +109,46 @@ export default function App() {
     getPendingSyncCount()
   );
   const [conflicts, setConflicts] = useState<SyncConflict[]>([]);
+  const conflictsRef = useRef<SyncConflict[]>(conflicts);
+  conflictsRef.current = conflicts;
+
   const [conflictModalOpen, setConflictModalOpen] = useState(false);
   const [previewTheme, setPreviewTheme] = useState<InterfaceThemePrefs | null>(null);
 
   const hasRestoredRef = useRef(false);
   const googleSignInLockRef = useRef(false);
   const flushingRef = useRef(false);
+  const pendingAdminVerifyRef = useRef(pendingAdminVerify);
+  pendingAdminVerifyRef.current = pendingAdminVerify;
+  const cloudIsAdminRef = useRef(cloudIsAdmin);
+  cloudIsAdminRef.current = cloudIsAdmin;
+  const lastStorageRawRef = useRef<string | null>(
+    typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null
+  );
 
+  // Isolate saved themes per portal/account so Admin & Resident never bleed themes
   const activeSavedTheme = React.useMemo(() => {
     if (session?.role === 'admin') {
-      return state.cfg.adminTheme ?? loadDeviceTheme();
+      return state.cfg.adminTheme ?? getDefaultTheme('light');
     }
     if (session?.role === 'student' && session.id) {
       const res = state.students.find((s) => s.id === session.id);
-      return res?.theme ?? loadDeviceTheme();
+      return res?.theme ?? getDefaultTheme('light');
     }
     return loadDeviceTheme();
   }, [session, state.cfg.adminTheme, state.students]);
 
+  // Reset any un-applied theme preview whenever switching portal/account
   useEffect(() => {
-    applyThemeToDocument(previewTheme ?? activeSavedTheme, !previewTheme);
-  }, [previewTheme, activeSavedTheme]);
+    setPreviewTheme(null);
+  }, [session?.role, session?.id]);
+
+  useEffect(() => {
+    applyThemeToDocument(
+      previewTheme ?? activeSavedTheme,
+      !previewTheme && !session
+    );
+  }, [previewTheme, activeSavedTheme, session]);
 
   const handlePreviewTheme = useCallback((theme: InterfaceThemePrefs) => {
     setPreviewTheme(theme);
@@ -130,7 +160,7 @@ export default function App() {
 
   const notify = useCallback(
     (message: string, tone: 'info' | 'success' | 'error' = 'info') => {
-      setToast({ message, tone });
+      setToast({ message: humanizeSyncError(message), tone });
     },
     []
   );
@@ -200,9 +230,10 @@ export default function App() {
       return {
         localOk: true,
         cloudStatus: 'error',
-        message:
+        message: humanizeSyncError(
           res.errorMessage ||
-          'Saved locally on this device, but cloud sync could not be confirmed.',
+          'Saved locally on this device, but cloud sync could not be confirmed.'
+        ),
       };
     },
     [mergeConflicts]
@@ -263,14 +294,52 @@ export default function App() {
         if (res.status === 'synced') {
           clearPendingResidentLocalEdit(remoteRes.id);
           saveState(draft);
+          lastStorageRawRef.current = localStorage.getItem(STORAGE_KEY);
           working = draft;
-        } else if (res.status === 'queued') {
+        } else if (res.status === 'queued' || res.status === 'conflict') {
           saveState(draft);
+          lastStorageRawRef.current = localStorage.getItem(STORAGE_KEY);
           working = draft;
         }
       }
 
       return working;
+    },
+    [applySyncResult]
+  );
+
+  /**
+   * Reconciles local Admin customization/settings edits made offline before
+   * connecting Google Cloud Sync so pulling cloud state never erases them.
+   */
+  const reconcilePendingAdminLocalConfig = useCallback(
+    async (baseState: HostelState, user: User): Promise<HostelState> => {
+      const pending = loadPendingAdminLocalConfig();
+      if (!pending || Object.keys(pending).length === 0) return baseState;
+
+      const draft: HostelState = JSON.parse(JSON.stringify(baseState));
+      const preservedAh = draft.cfg.ah;
+      Object.assign(draft.cfg, pending);
+      draft.cfg.ah = preservedAh;
+
+      const { ah: _a, ...baseCfg } = baseState.cfg;
+      const { ah: _b, ...draftCfg } = draft.cfg;
+      if (shallowJsonEq(baseCfg, draftCfg)) {
+        clearPendingAdminLocalConfigEdit();
+        return baseState;
+      }
+
+      const res = await syncStateDiff(baseState, draft, true, user);
+      applySyncResult(res);
+      if (res.status === 'synced' || res.status === 'queued' || res.status === 'conflict') {
+        saveState(draft);
+        lastStorageRawRef.current = localStorage.getItem(STORAGE_KEY);
+        if (res.status === 'synced' || res.status === 'queued') {
+          clearPendingAdminLocalConfigEdit();
+        }
+        return draft;
+      }
+      return baseState;
     },
     [applySyncResult]
   );
@@ -390,16 +459,29 @@ export default function App() {
           const result = await pullCloudState(isAdmin, user, stateRef.current);
           if (result.hasCloudData || result.state.security) {
             saveState(result.state);
+            lastStorageRawRef.current = localStorage.getItem(STORAGE_KEY);
             stateRef.current = result.state;
             setState(result.state);
             latestState = result.state;
             if (result.hasCloudData) setLastCloudSync(new Date().toISOString());
           }
-          if (!isAdmin) {
-            latestState = await reconcilePendingResidentLocalEdits(latestState, user);
+          if (isAdmin) {
+            const reconciled = await reconcilePendingAdminLocalConfig(latestState, user);
+            if (reconciled !== latestState) {
+              latestState = reconciled;
+              stateRef.current = reconciled;
+              setState(reconciled);
+            }
+          } else {
+            const reconciled = await reconcilePendingResidentLocalEdits(latestState, user);
+            if (reconciled !== latestState) {
+              latestState = reconciled;
+              stateRef.current = reconciled;
+              setState(reconciled);
+            }
           }
           setPendingSyncCount(getPendingSyncCount());
-          if (conflicts.length > 0) {
+          if (conflictsRef.current.length > 0) {
             setSyncState('conflict');
           } else if (getPendingSyncCount() > 0) {
             setSyncState('queued');
@@ -423,7 +505,13 @@ export default function App() {
         setSyncState('offline');
       }
 
-      if (!hasRestoredRef.current) {
+      const shouldRestoreNow =
+        !hasRestoredRef.current ||
+        (!sessionRef.current &&
+          !pendingAdminVerifyRef.current &&
+          persisted?.authMethod === 'google');
+
+      if (shouldRestoreNow) {
         hasRestoredRef.current = true;
         const restored = validateAndRestoreSession({
           persisted,
@@ -434,6 +522,9 @@ export default function App() {
         if (restored.status === 'restored') {
           setSession(restored.session);
           setPendingAdminVerify(false);
+          if (persisted) {
+            savePersistedSession({ ...persisted, lastActivityAt: Date.now() });
+          }
         } else if (restored.status === 'needs_admin_verify') {
           setPendingAdminAuthMethod(restored.authMethod);
           setPendingAdminVerify(true);
@@ -452,9 +543,62 @@ export default function App() {
   }, [
     notify,
     applySyncResult,
+    reconcilePendingAdminLocalConfig,
     reconcilePendingResidentLocalEdits,
-    conflicts.length,
   ]);
+
+  // Cross-tab live synchronization: shares sign-in/out sessions, settings,
+  // customizations, and sync queue state across all open browser tabs.
+  useEffect(() => {
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEY) {
+        const fresh = loadState();
+        lastStorageRawRef.current = e.newValue;
+        stateRef.current = fresh;
+        setState(fresh);
+        return;
+      }
+
+      if (e.key === BASELINE_STORAGE_KEY || e.key === SYNC_QUEUE_STORAGE_KEY) {
+        invalidateSyncStoreCache();
+        setPendingSyncCount(getPendingSyncCount());
+        return;
+      }
+
+      if (e.key === SESSION_STORAGE_KEY) {
+        if (!e.newValue) {
+          clearWorkspaceAccessToken();
+          setSession(null);
+          setPendingAdminVerify(false);
+          setPreviewTheme(null);
+          return;
+        }
+        const persisted = loadPersistedSession();
+        if (!persisted) return;
+        // Let Firebase onAuthStateChanged hydrate Google sessions if auth.currentUser isn't ready in this tab yet
+        if (persisted.authMethod === 'google' && !auth.currentUser) {
+          return;
+        }
+        const restored = validateAndRestoreSession({
+          persisted,
+          state: stateRef.current,
+          cloudUser: auth.currentUser,
+          cloudIsAdmin: cloudIsAdminRef.current,
+        });
+        if (restored.status === 'restored') {
+          setSession(restored.session);
+          setPendingAdminVerify(false);
+        } else if (restored.status === 'needs_admin_verify') {
+          setPendingAdminAuthMethod(restored.authMethod);
+          setPendingAdminVerify(true);
+          setSession(null);
+        }
+      }
+    };
+
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, []);
 
   // Re-validate active resident session if state refreshes (e.g. if suspended remotely)
   useEffect(() => {
@@ -472,22 +616,37 @@ export default function App() {
     }
   }, [state.students, session, notify]);
 
-  // Inactivity auto-lock for Admin Portal + throttled activity persistence
+  // Inactivity auto-lock for Admin Portal + cross-tab activity awareness
   useEffect(() => {
     if (!session || session.role !== 'admin') return;
     const mins = state.security?.autoLockMinutes ?? 15;
 
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const onActivity = () => {
-      touchPersistedSessionActivity();
+    const scheduleLock = () => {
       if (mins <= 0) return;
       if (timer) clearTimeout(timer);
+      const latest = loadPersistedSession();
+      const lastAct = latest?.lastActivityAt ?? Date.now();
+      const elapsed = Date.now() - lastAct;
+      const remaining = Math.max(1000, mins * 60 * 1000 - elapsed);
       timer = setTimeout(() => {
+        const currentPersisted = loadPersistedSession();
+        const latestAct = currentPersisted?.lastActivityAt ?? 0;
+        if (currentPersisted && Date.now() - latestAct < mins * 60 * 1000) {
+          scheduleLock();
+          return;
+        }
         clearPersistedSession();
         setSession(null);
         setPendingAdminVerify(false);
+        setPreviewTheme(null);
         notify(`Admin portal locked after ${mins} minutes of inactivity.`, 'info');
-      }, mins * 60 * 1000);
+      }, remaining);
+    };
+
+    const onActivity = () => {
+      touchPersistedSessionActivity();
+      scheduleLock();
     };
 
     const events: Array<keyof WindowEventMap> = [
@@ -573,19 +732,32 @@ export default function App() {
       let workingState = stateRef.current;
       if (pulled.hasCloudData || pulled.state.security) {
         saveState(pulled.state);
+        lastStorageRawRef.current = localStorage.getItem(STORAGE_KEY);
         stateRef.current = pulled.state;
         setState(pulled.state);
         workingState = pulled.state;
         if (pulled.hasCloudData) setLastCloudSync(new Date().toISOString());
       }
 
-      if (!isAdmin) {
-        workingState = await reconcilePendingResidentLocalEdits(workingState, user);
+      if (isAdmin) {
+        const reconciled = await reconcilePendingAdminLocalConfig(workingState, user);
+        if (reconciled !== workingState) {
+          workingState = reconciled;
+          stateRef.current = reconciled;
+          setState(reconciled);
+        }
+      } else {
+        const reconciled = await reconcilePendingResidentLocalEdits(workingState, user);
+        if (reconciled !== workingState) {
+          workingState = reconciled;
+          stateRef.current = reconciled;
+          setState(reconciled);
+        }
       }
 
       setPendingSyncCount(getPendingSyncCount());
       setSyncState(
-        conflicts.length > 0
+        conflictsRef.current.length > 0
           ? 'conflict'
           : getPendingSyncCount() > 0
             ? 'queued'
@@ -611,7 +783,24 @@ export default function App() {
           );
           return;
         }
-        notify(`Signed in as ${matched.name} (${matched.un}).`, 'success');
+        if (matched.activated === false) {
+          const prevCopy = JSON.parse(JSON.stringify(workingState)) as HostelState;
+          const nextCopy = JSON.parse(JSON.stringify(workingState)) as HostelState;
+          const target = nextCopy.students.find((s) => s.id === matched.id);
+          if (target) {
+            target.activated = true;
+            target.actTokenHash = '';
+            target.actExp = '';
+            target.ownerUid = user.uid;
+            saveState(nextCopy);
+            lastStorageRawRef.current = localStorage.getItem(STORAGE_KEY);
+            stateRef.current = nextCopy;
+            setState(nextCopy);
+            const syncRes = await syncStateDiff(prevCopy, nextCopy, false, user);
+            applySyncResult(syncRes);
+          }
+        }
+        notify(`Signed in as ${matched.preferredName || matched.name} (${matched.un}).`, 'success');
         const nextSess: AuthSession = {
           role: 'student',
           id: matched.id,
@@ -644,8 +833,8 @@ export default function App() {
     enterAdminSession,
     persistActiveSession,
     applySyncResult,
+    reconcilePendingAdminLocalConfig,
     reconcilePendingResidentLocalEdits,
-    conflicts.length,
   ]);
 
   /**
@@ -695,6 +884,7 @@ export default function App() {
         let working = stateRef.current;
         if (pulled.hasCloudData) {
           saveState(pulled.state);
+          lastStorageRawRef.current = localStorage.getItem(STORAGE_KEY);
           stateRef.current = pulled.state;
           setState(pulled.state);
           working = pulled.state;
@@ -716,6 +906,7 @@ export default function App() {
               const outcome = applySyncResult(res);
               if (res.status === 'synced' || res.status === 'queued') {
                 saveState(draft);
+                lastStorageRawRef.current = localStorage.getItem(STORAGE_KEY);
                 stateRef.current = draft;
                 setState(draft);
                 clearPendingResidentLocalEdit(residentId);
@@ -827,6 +1018,7 @@ export default function App() {
         draft.students.push(matched);
       }
       saveState(draft);
+      lastStorageRawRef.current = localStorage.getItem(STORAGE_KEY);
       stateRef.current = draft;
       setState(draft);
 
@@ -859,6 +1051,7 @@ export default function App() {
       const pulled = await pullCloudState(cloudIsAdmin, cloudUser, stateRef.current);
       if (pulled.hasCloudData || pulled.state.security) {
         saveState(pulled.state);
+        lastStorageRawRef.current = localStorage.getItem(STORAGE_KEY);
         stateRef.current = pulled.state;
         setState(pulled.state);
         setLastCloudSync(new Date().toISOString());
@@ -868,7 +1061,7 @@ export default function App() {
       }
       setPendingSyncCount(getPendingSyncCount());
       setSyncState(
-        conflicts.length > 0
+        conflictsRef.current.length > 0
           ? 'conflict'
           : getPendingSyncCount() > 0
             ? 'queued'
@@ -885,7 +1078,7 @@ export default function App() {
         'error'
       );
     }
-  }, [cloudUser, cloudIsAdmin, notify, applySyncResult, conflicts.length]);
+  }, [cloudUser, cloudIsAdmin, notify, applySyncResult]);
 
   const handlePushToCloud = useCallback(async () => {
     if (!cloudUser || !cloudIsAdmin) {
@@ -923,6 +1116,48 @@ export default function App() {
     await flushQueueIfNeeded(cloudIsAdmin, cloudUser, true);
   }, [cloudUser, cloudIsAdmin, flushQueueIfNeeded, notify]);
 
+  const syncPrevFromStorageIfNewer = useCallback((): HostelState => {
+    try {
+      const currentRaw = localStorage.getItem(STORAGE_KEY);
+      if (currentRaw && currentRaw !== lastStorageRawRef.current) {
+        lastStorageRawRef.current = currentRaw;
+        const fresh = loadState();
+        stateRef.current = fresh;
+        return fresh;
+      }
+    } catch {
+      // Ignore storage read issues
+    }
+    return stateRef.current;
+  }, []);
+
+  const recordOfflineLocalEditsIfNeeded = useCallback(
+    (prev: HostelState, draft: HostelState) => {
+      if (sessionRef.current?.role === 'student' && sessionRef.current.id) {
+        const oldRes = prev.students.find((s) => s.id === sessionRef.current?.id);
+        const newRes = draft.students.find((s) => s.id === sessionRef.current?.id);
+        if (oldRes && newRes) {
+          const patch = computeResidentSelfServicePatch(oldRes, newRes);
+          if (patch) recordPendingResidentLocalEdit(newRes.id, patch);
+        }
+      } else if (sessionRef.current?.role === 'admin') {
+        const cfgPatch: PendingAdminConfigPatch = {};
+        const prevCfg = prev.cfg as unknown as Record<string, unknown>;
+        const nextCfg = draft.cfg as unknown as Record<string, unknown>;
+        for (const k of Object.keys(nextCfg)) {
+          if (k === 'ah') continue;
+          if (!shallowJsonEq(prevCfg[k], nextCfg[k])) {
+            (cfgPatch as Record<string, unknown>)[k] = nextCfg[k];
+          }
+        }
+        if (Object.keys(cfgPatch).length > 0) {
+          recordPendingAdminLocalConfigEdit(cfgPatch);
+        }
+      }
+    },
+    []
+  );
+
   /**
    * Async state updater that awaits Firestore confirmation (or explicit queueing)
    * before returning a SyncOutcome so critical flows never falsely report cloud success.
@@ -932,7 +1167,7 @@ export default function App() {
       let prev: HostelState;
       let draft: HostelState;
       try {
-        prev = stateRef.current;
+        prev = syncPrevFromStorageIfNewer();
         draft = JSON.parse(JSON.stringify(prev)) as HostelState;
         mutator(draft);
         const saved = saveState(draft);
@@ -945,6 +1180,7 @@ export default function App() {
             message: errMsg,
           };
         }
+        lastStorageRawRef.current = localStorage.getItem(STORAGE_KEY);
         stateRef.current = draft;
         setState(draft);
       } catch (err) {
@@ -961,17 +1197,7 @@ export default function App() {
       }
 
       if (!cloudUser || !cloudUser.emailVerified) {
-        // Track local self-service resident edits so connecting Google later syncs them cleanly
-        if (sessionRef.current?.role === 'student' && sessionRef.current.id) {
-          const oldRes = prev.students.find((s) => s.id === sessionRef.current?.id);
-          const newRes = draft.students.find((s) => s.id === sessionRef.current?.id);
-          if (oldRes && newRes) {
-            const patch = computeResidentSelfServicePatch(oldRes, newRes);
-            if (patch) {
-              recordPendingResidentLocalEdit(newRes.id, patch);
-            }
-          }
-        }
+        recordOfflineLocalEditsIfNeeded(prev, draft);
         return {
           localOk: true,
           cloudStatus: 'local_only',
@@ -988,7 +1214,14 @@ export default function App() {
       }
       return outcome;
     },
-    [cloudUser, cloudIsAdmin, notify, applySyncResult]
+    [
+      cloudUser,
+      cloudIsAdmin,
+      notify,
+      applySyncResult,
+      syncPrevFromStorageIfNewer,
+      recordOfflineLocalEditsIfNeeded,
+    ]
   );
 
   /**
@@ -1000,7 +1233,7 @@ export default function App() {
       let prev: HostelState;
       let draft: HostelState;
       try {
-        prev = stateRef.current;
+        prev = syncPrevFromStorageIfNewer();
         draft = JSON.parse(JSON.stringify(prev)) as HostelState;
         mutator(draft);
         const saved = saveState(draft);
@@ -1008,6 +1241,7 @@ export default function App() {
           notify(saved.error || 'Could not save to browser storage.', 'error');
           return false;
         }
+        lastStorageRawRef.current = localStorage.getItem(STORAGE_KEY);
         stateRef.current = draft;
         setState(draft);
       } catch (err) {
@@ -1028,17 +1262,19 @@ export default function App() {
             notify(outcome.message, 'error');
           }
         });
-      } else if (sessionRef.current?.role === 'student' && sessionRef.current.id) {
-        const oldRes = prev.students.find((s) => s.id === sessionRef.current?.id);
-        const newRes = draft.students.find((s) => s.id === sessionRef.current?.id);
-        if (oldRes && newRes) {
-          const patch = computeResidentSelfServicePatch(oldRes, newRes);
-          if (patch) recordPendingResidentLocalEdit(newRes.id, patch);
-        }
+      } else {
+        recordOfflineLocalEditsIfNeeded(prev, draft);
       }
       return true;
     },
-    [cloudUser, cloudIsAdmin, notify, applySyncResult]
+    [
+      cloudUser,
+      cloudIsAdmin,
+      notify,
+      applySyncResult,
+      syncPrevFromStorageIfNewer,
+      recordOfflineLocalEditsIfNeeded,
+    ]
   );
 
   const handleUseCloudConflict = useCallback(
@@ -1072,6 +1308,7 @@ export default function App() {
           ...(conflict.remoteData as Partial<HostelConfig>),
           ah: next.cfg.ah,
         };
+        clearPendingAdminLocalConfigEdit();
       } else if (conflict.path === 'meta' && conflict.docId === 'state' && conflict.remoteData) {
         const meta = conflict.remoteData as Partial<
           Pick<HostelState, 'rateHistory' | 'sems' | 'rem'>
@@ -1125,6 +1362,7 @@ export default function App() {
       setPendingSyncCount(remainingQueue.length);
 
       saveState(next);
+      lastStorageRawRef.current = localStorage.getItem(STORAGE_KEY);
       stateRef.current = next;
       setState(next);
 
@@ -1163,6 +1401,9 @@ export default function App() {
       if (res.status === 'synced') {
         setLastCloudSync(new Date().toISOString());
         clearPendingResidentLocalEdit(conflict.docId);
+        if (conflict.path === 'config' && conflict.docId === 'hostel') {
+          clearPendingAdminLocalConfigEdit();
+        }
         setConflicts((prev) => {
           const filtered = prev.filter((c) => c.id !== conflict.id);
           if (filtered.length === 0) {
@@ -1193,6 +1434,7 @@ export default function App() {
         notify(saved.error || 'Could not save restored data.', 'error');
         return;
       }
+      lastStorageRawRef.current = localStorage.getItem(STORAGE_KEY);
       stateRef.current = next;
       setState(next);
     },
@@ -1200,10 +1442,20 @@ export default function App() {
   );
 
   const handleLoadSample = useCallback(() => {
-    const sample = buildSampleState(state.cfg.ah || undefined);
-    sample.security = state.security;
+    const sample = buildSampleState(stateRef.current.cfg.ah || undefined);
+    sample.security = stateRef.current.security;
+    if (stateRef.current.cfg.adminName) {
+      sample.cfg.adminName = stateRef.current.cfg.adminName;
+    }
+    if (stateRef.current.cfg.adminPhoto) {
+      sample.cfg.adminPhoto = stateRef.current.cfg.adminPhoto;
+    }
+    if (stateRef.current.cfg.adminTheme) {
+      sample.cfg.adminTheme = stateRef.current.cfg.adminTheme;
+    }
     const saved = saveState(sample);
     if (saved.ok) {
+      lastStorageRawRef.current = localStorage.getItem(STORAGE_KEY);
       stateRef.current = sample;
       setState(sample);
       notify(
@@ -1213,11 +1465,12 @@ export default function App() {
     } else {
       notify(saved.error || 'Could not save sample data.', 'error');
     }
-  }, [state.cfg.ah, state.security, notify]);
+  }, [notify]);
 
   const handleSignOut = useCallback(async () => {
     clearWorkspaceAccessToken();
     clearPersistedSession();
+    setPreviewTheme(null);
     setSession(null);
     setPendingAdminVerify(false);
     if (cloudUser) {

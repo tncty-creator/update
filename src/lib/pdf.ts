@@ -1,4 +1,4 @@
-import { fmtMoney } from './constants';
+import { PLAN_LABELS, fmtMoney } from './constants';
 import { getResidentFinancials, type ReportData } from './ledger';
 import type { HostelState, Payment } from '../types';
 
@@ -75,9 +75,9 @@ export function downloadReceiptPdf(state: HostelState, payment: Payment) {
     [`Date Received: ${payment.date}`, 11, false],
     ['------------------------------------------------------------', 9, false],
     [`Resident: ${s.name} (${s.un})`, 11, false],
-    [`Room: ${room ? room.name : 'Not assigned'}`, 11, false],
+    [`Room: ${room ? room.name : 'Not assigned'} | Plan: ${PLAN_LABELS[s.plan]}`, 11, false],
     [`Purpose: ${purpose}`, 11, false],
-    [`Rental Period Covered: ${payment.periodLabel || state.cfg.sem}`, 11, false],
+    [`${s.plan === 'strict' ? 'Rental Month(s) Covered' : 'Rental Period Covered'}: ${payment.periodLabel || state.cfg.sem}`, 11, false],
     [`Payment Method: ${payment.method}`, 11, false],
     [`Transaction Reference: ${payment.ref || '-'}`, 11, false],
     ['', 6, false],

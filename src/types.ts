@@ -114,6 +114,24 @@ export interface HostelConfig {
   adminName?: string;
   adminPhoto?: string;
   adminTheme?: InterfaceThemePrefs;
+  honoursNickname?: string;
+  cohortNames?: CohortNamesConfig;
+  bibleTranslation?: string;
+  greetingFrequency?: GreetingFrequency;
+  welcomeCampaignEnabled?: boolean;
+  semesterWelcomeDays?: number;
+  disabledGreetingIds?: string[];
+}
+
+export interface CohortNamesConfig {
+  y1?: string;
+  y2?: string;
+  y3?: string;
+  y4?: string;
+  y5?: string;
+  pgDiploma?: string;
+  masters?: string;
+  phd?: string;
 }
 
 export interface RateHistoryItem {
@@ -134,11 +152,34 @@ export interface Room {
   type: 'Single' | 'Shared';
 }
 
+export interface AccommodationHistoryEntry {
+  id: string;
+  semId: number;
+  semName: string;
+  roomId: string;
+  roomName: string;
+  plan: RentalPlan;
+  rentalRate: number;
+  startDate: string;
+  endDate?: string;
+  departureDate?: string;
+  clearanceStatus: 'Cleared' | 'Outstanding Balance' | 'Active';
+  note?: string;
+}
+
+export interface RegistrationApprovalEntry {
+  at: string;
+  by: string;
+  action: 'Submitted' | 'Info requested' | 'Approved' | 'Rejected' | 'Activated' | 'Reactivated';
+  note?: string;
+}
+
 export interface Resident {
   id: string;
   ownerUid?: string;
   un: string; // TNC-0001
   name: string;
+  preferredName?: string;
   phone: string;
   phone2?: string;
   email?: string;
@@ -156,12 +197,18 @@ export interface Resident {
   leave?: string; // Intended departure date
   leaving?: boolean;
   former?: boolean;
+  departureDate?: string;
+  clearanceStatus?: 'Cleared' | 'Outstanding Balance';
+  stayHistory?: AccommodationHistoryEntry[];
   suspended?: boolean;
   suspendReason?: string;
   ren?: { st: string; at: string };
   pin: string; // Hashed password
   must?: boolean; // Must change temporary password
   tmpExp?: string;
+  activated?: boolean; // False while waiting for resident to complete first activation link/token
+  actTokenHash?: string; // Hash of one-time activation code issued upon admin approval
+  actExp?: string; // YYYY-MM-DD activation expiry
   terms?: { v: number; at: string };
   // Profile / Academic
   cat?: 'Student' | 'Non-student resident';
@@ -169,6 +216,8 @@ export interface Resident {
   prog?: string;
   lvl?: string;
   stg?: string;
+  academicYear?: 1 | 2 | 3 | 4 | 5;
+  academicYearUpdatedAt?: string;
   reg?: string;
   // Identity
   idt?: string;
@@ -332,6 +381,7 @@ export interface RegistrationRequest {
   id: string;
   ownerUid?: string;
   name: string;
+  preferredName?: string;
   email: string;
   wa: string;
   dob?: string;
@@ -341,6 +391,7 @@ export interface RegistrationRequest {
   prog?: string;
   lvl?: string;
   stg?: string;
+  academicYear?: 1 | 2 | 3 | 4 | 5;
   reg?: string;
   idt?: string;
   idn?: string;
@@ -359,11 +410,14 @@ export interface RegistrationRequest {
   ne?: string;
   consent?: 'Yes' | 'No';
   pref: 'WhatsApp' | 'Email';
-  emailVerified: boolean;
-  waVerified: boolean;
+  emailVerified?: boolean;
+  waVerified?: boolean;
   date: string;
   st: 'Awaiting approval' | 'Approved' | 'Rejected' | 'Info requested';
   reason?: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+  history?: RegistrationApprovalEntry[];
 }
 
 export interface ReconciliationCheck {
@@ -433,7 +487,222 @@ export interface HostelState {
   rem: string[];
   sems: SemesterArchive[];
   log: AuditLogEntry[];
+  greetings?: GreetingMessage[];
+  inventoryTemplates?: RoomInventoryTemplate[];
+  inventoryInspections?: InventoryInspection[];
+  assets?: HostelAsset[];
+  consumables?: ConsumableItem[];
+  stockMovements?: StockMovement[];
+  maintenanceTasks?: MaintenanceTask[];
+  notifications?: AppNotification[];
+  hostelEvents?: HostelEvent[];
+  plannerItems?: PlannerItem[];
   security?: AdminSecurityConfig;
+}
+
+export type GreetingPeriod = 'any' | 'morning' | 'afternoon' | 'evening';
+export type GreetingFrequency = 'every_login' | 'once_per_day' | 'off';
+export type GreetingLanguage =
+  | 'English'
+  | 'Chichewa'
+  | 'Chitumbuka'
+  | 'Yao'
+  | 'Multilingual';
+export type GreetingCategory =
+  | 'Daily'
+  | 'Chichewa'
+  | 'Chitumbuka'
+  | 'Yao'
+  | 'Academic Motivation'
+  | 'Student Community'
+  | 'Welcome'
+  | 'Holiday'
+  | 'Exam Encouragement'
+  | 'Semester Opening'
+  | 'Semester Closing'
+  | 'Inspirational'
+  | 'Bible Verse'
+  | 'Quotation'
+  | 'Semester Campaign'
+  | 'Staff';
+
+export interface GreetingMessage {
+  id: string;
+  text: string;
+  category: GreetingCategory;
+  language: GreetingLanguage;
+  period: GreetingPeriod;
+  academicYear?: 1 | 2 | 3 | 4 | 5;
+  targetGroup?: 'all' | 'undergraduate' | 'postgraduate' | 'staff';
+  attribution?: string;
+  enabled: boolean;
+  isCampaign?: boolean;
+  scheduledStart?: string;
+  scheduledEnd?: string;
+  custom?: boolean;
+}
+
+export type InventoryItemCondition =
+  | 'New'
+  | 'Good'
+  | 'Fair'
+  | 'Damaged'
+  | 'Needs Replacement';
+
+export interface RoomInventoryItem {
+  id: string;
+  name: string;
+  description?: string;
+  expectedQty: number;
+  condition: InventoryItemCondition;
+  mandatory: boolean;
+  active: boolean;
+  photo?: string;
+}
+
+export interface RoomInventoryTemplate {
+  id: string;
+  roomId: string; // 'default' or specific room ID
+  name: string;
+  items: RoomInventoryItem[];
+  updatedAt: string;
+}
+
+export type InspectionDeclaration =
+  | 'Unchecked'
+  | 'Present and satisfactory'
+  | 'Present but damaged'
+  | 'Missing'
+  | 'Not applicable';
+
+export type DiscrepancyAction =
+  | 'Pending review'
+  | 'Accepted discrepancy'
+  | 'Clarification requested'
+  | 'Physical inspection arranged'
+  | 'Item replaced'
+  | 'Maintenance created'
+  | 'Template corrected'
+  | 'Ignored with reason'
+  | 'Referred to damage approval';
+
+export interface InspectionDecisionEntry {
+  at: string;
+  by: string;
+  action: string;
+  note?: string;
+}
+
+export interface InspectionItemRecord {
+  itemId: string;
+  itemName: string;
+  expectedQty: number;
+  expectedCondition: InventoryItemCondition;
+  declaration: InspectionDeclaration;
+  comment?: string;
+  photo?: string;
+  discrepancyFlagged?: boolean;
+  reviewAction?: DiscrepancyAction;
+  reviewNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  decisionHistory?: InspectionDecisionEntry[];
+}
+
+export interface InventoryInspection {
+  id: string;
+  type: 'check_in' | 'check_out';
+  sid: string;
+  ownerUid?: string;
+  ownerEmail?: string;
+  roomId: string;
+  semId: number;
+  templateId?: string;
+  residentConfirmed: boolean;
+  submittedAt: string;
+  status: 'Submitted' | 'Under Review' | 'Resolved';
+  items: InspectionItemRecord[];
+  summaryNote?: string;
+}
+
+export type HostelAssetStatus =
+  | 'Active'
+  | 'In Repair'
+  | 'Transferred'
+  | 'Missing'
+  | 'Disposed';
+
+export interface AssetHistoryEntry {
+  at: string;
+  by: string;
+  event: string;
+  note?: string;
+}
+
+export interface HostelAsset {
+  id: string;
+  assetNo: string;
+  name: string;
+  category: string;
+  qty: number;
+  purchaseDate: string;
+  purchasePrice: number;
+  supplier?: string;
+  serialNo?: string;
+  warranty?: string;
+  location: string;
+  condition: InventoryItemCondition;
+  status: HostelAssetStatus;
+  photo?: string;
+  receiptNote?: string;
+  history?: AssetHistoryEntry[];
+}
+
+export interface ConsumableItem {
+  id: string;
+  name: string;
+  category: string;
+  unit: string;
+  openingStock: number;
+  currentStock: number;
+  reorderThreshold: number;
+  updatedAt: string;
+}
+
+export type StockMovementType = 'Purchase' | 'Received' | 'Issued' | 'Adjustment';
+
+export interface StockMovement {
+  id: string;
+  consumableId: string;
+  itemName: string;
+  date: string;
+  type: StockMovementType;
+  qtyDelta: number;
+  balanceAfter: number;
+  note: string;
+  recordedBy: string;
+}
+
+export type MaintenanceStatus = 'Open' | 'In Progress' | 'Completed' | 'Deferred';
+export type MaintenancePriority = 'Low' | 'Medium' | 'High' | 'Urgent';
+
+export interface MaintenanceTask {
+  id: string;
+  title: string;
+  category: string;
+  roomId?: string;
+  sid?: string;
+  ownerUid?: string;
+  ownerEmail?: string;
+  reportedBy: 'admin' | 'resident';
+  priority: MaintenancePriority;
+  status: MaintenanceStatus;
+  description: string;
+  resolutionNote?: string;
+  wearAndTear?: boolean;
+  inspectionId?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export type AuthMethod = 'local' | 'google';
@@ -479,3 +748,103 @@ export interface SyncOutcome {
   conflicts?: SyncConflict[];
 }
 
+export type NotificationCategory =
+  | 'Registration'
+  | 'Payment'
+  | 'Inventory'
+  | 'Maintenance'
+  | 'Damage'
+  | 'Stock'
+  | 'Rent Reminder'
+  | 'Planner'
+  | 'Calendar'
+  | 'Account'
+  | 'System';
+
+export interface AppNotification {
+  id: string;
+  recipientRole: 'admin' | 'resident';
+  sid?: string;
+  ownerUid?: string;
+  ownerEmail?: string;
+  title: string;
+  body: string;
+  category: NotificationCategory;
+  linkTab?: string;
+  read: boolean;
+  createdAt: string;
+  dedupeKey: string;
+}
+
+export interface NotificationDeviceRecord {
+  id: string;
+  label: string;
+  platform: string;
+  permission: string;
+  updatedAt: string;
+}
+
+export interface NotificationPreferences {
+  inAppEnabled: boolean;
+  browserNotificationsEnabled: boolean;
+  rentReminders: boolean;
+  plannerReminders: boolean;
+  inventoryAlerts: boolean;
+  maintenanceAlerts: boolean;
+  stockAlerts: boolean;
+  devices: NotificationDeviceRecord[];
+}
+
+export type HostelEventCategory =
+  | 'Semester Opening'
+  | 'Semester Closing'
+  | 'Hostel Meeting'
+  | 'Cleaning Schedule'
+  | 'Maintenance'
+  | 'Celebration'
+  | 'Announcement'
+  | 'Academic Calendar'
+  | 'Examination Date'
+  | 'Other';
+
+export interface HostelEvent {
+  id: string;
+  title: string;
+  category: HostelEventCategory;
+  date: string; // YYYY-MM-DD
+  endDate?: string;
+  startTime?: string;
+  endTime?: string;
+  location?: string;
+  description?: string;
+  academicYear?: 1 | 2 | 3 | 4 | 5;
+  createdBy: string;
+  updatedAt: string;
+}
+
+export type PlannerItemKind =
+  | 'Note'
+  | 'To-Do'
+  | 'Assignment'
+  | 'Exam'
+  | 'Study Schedule'
+  | 'Personal Reminder';
+
+export type PlannerRecurrence = 'none' | 'daily' | 'weekly' | 'monthly';
+
+export interface PlannerItem {
+  id: string;
+  ownerUid: string;
+  ownerEmail?: string;
+  sid: string;
+  kind: PlannerItemKind;
+  title: string;
+  details?: string;
+  date: string; // YYYY-MM-DD
+  time?: string; // HH:mm
+  recurring: PlannerRecurrence;
+  completed: boolean;
+  reminderEnabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}

@@ -1,0 +1,936 @@
+Bro, that correction makes sense. **Fourth-year students are all Finales and Galantas.** GALANTA is not a level above FINALE, and neither nickname should suggest that one fourth-year student is more senior than another. Fifth-year Honours students will have their own nickname, which the administrator can customise.
+
+Below is the consolidated upgrade prompt. It brings together the requirements we've discussed, with special attention to protecting the existing accounting system and working features.
+
+# TENACITY HOSTEL MANAGEMENT SYSTEM
+
+## MASTER UPGRADE AND IMPLEMENTATION PROMPT
+
+### 1. PROJECT OBJECTIVE
+
+Upgrade the existing TENACITY Hostel Management System into a reliable, professional, secure and user-friendly hostel management platform.
+
+The objective is to combine the existing working features with the new functionality described in this document without destroying, replacing or weakening any existing working components.
+
+The system must serve two main user groups:
+
+1. Administrators: full authorised control over hostel operations, residents, rooms, accommodation agreements, payments, accounting, inventory, maintenance, announcements and reporting.
+2. Residents: access to their accounts, accommodation information, payments, receipts, inventory inspections, notifications, academic information and personal planner.
+
+The application must work reliably on mobile phones, tablets and desktop computers.
+
+### 2. NON-NEGOTIABLE DEVELOPMENT RULES
+
+**RULE 1: ACCOUNTING INTEGRITY COMES FIRST.**
+
+The accounting system must remain accurate, consistent and fully reconcilable after every upgrade.
+
+- Never delete, overwrite, reset or silently modify existing financial records.
+- Never create duplicate payments or receipts.
+- Every payment must have a unique transaction reference.
+- Every financial transaction must be traceable through an audit trail.
+- Payments, charges, adjustments, reversals and refunds must follow controlled accounting procedures.
+- The resident portal and administrator portal must show consistent financial information.
+- Inventory, maintenance and other new modules must never directly manipulate resident balances.
+- Only authorised financial workflows may create approved charges or payment adjustments.
+- Every change affecting a financial record must be logged, including who performed it and when.
+- Do not introduce automatic financial deductions from inventory inspections or damage reports.
+
+**RULE 2: PRESERVE EXISTING WORKING FUNCTIONALITY.**
+
+Before making changes:
+
+- Inspect the complete existing project and understand its architecture.
+- Identify all existing working features, database structures, authentication methods, financial functions and synchronisation mechanisms.
+- Preserve existing working resident payments, administrator payment records, receipts, damage-charge notifications and other established features.
+- Do not replace working components merely to make the interface look different.
+- Do not introduce unnecessary architectural changes.
+- Do not reset Firebase, Firestore, local storage, IndexedDB or production data.
+- Do not remove existing financial history or resident records.
+
+**RULE 3: IMPLEMENT IN CONTROLLED STAGES.**
+
+- Back up the existing source code and database before making changes.
+- Work on a separate development copy.
+- Implement upgrades in logical stages.
+- Test each stage before moving to the next.
+- Run a production build and resolve errors before deployment.
+- Test the application on multiple devices and browsers.
+- Never deploy an unverified build.
+- If a feature cannot be implemented safely, report the limitation instead of pretending it works.
+
+---
+
+# PART A: ACCOUNT SECURITY AND AUTHENTICATION
+
+### 3. FIX LOGIN SESSION PERSISTENCE
+
+Currently, users can be logged out when they refresh the application.
+
+Correct this behaviour.
+
+Requirements:
+
+- Preserve authenticated sessions across browser refreshes.
+- Restore valid administrator and resident sessions automatically.
+- Use secure authentication persistence appropriate to the existing Firebase architecture.
+- Expired or revoked sessions must require authentication again.
+- Logout must properly terminate the session.
+- Do not store sensitive credentials in plain text.
+- Ensure that session restoration does not expose another user's account on shared devices.
+
+Test administrator and resident sessions separately.
+
+### 4. FIX THE REPEATED PASSWORD-CHANGE PROBLEM
+
+Residents have reported that the application continues requesting password changes even after they have changed their passwords.
+
+Correct the underlying persistence problem.
+
+Requirements:
+
+- Password changes must be securely saved.
+- The password-change-required status must be updated in the authoritative backend.
+- The application must confirm that the update succeeded before showing success.
+- After a successful password change, the resident must not be repeatedly prompted.
+- The new password must work across devices.
+- A failed cloud update must not falsely indicate that the password was changed successfully.
+- Administrators must have an authorised password-reset or account-recovery process.
+
+Never store plain-text passwords in Firestore or local storage.
+
+### 5. REPLACE SIMULATED OTP WITH ADMINISTRATOR APPROVAL
+
+Remove the existing demonstration OTP functionality that generates or displays codes in the browser without actually verifying the user.
+
+The preferred registration process is administrator-controlled approval.
+
+New process:
+
+1. A prospective resident submits their registration details.
+2. The application creates a pending registration.
+3. The administrator receives a notification.
+4. The administrator reviews the submitted details and identification documents.
+5. The administrator approves or rejects the application.
+6. Approved residents receive a secure account activation process.
+7. The resident creates their own password.
+8. The account becomes active after successful activation.
+
+Requirements:
+
+- Do not display fake OTP codes.
+- Do not pretend that an email or WhatsApp verification has taken place.
+- Do not activate accounts before administrator approval.
+- Use secure, time-limited activation links or another properly implemented activation mechanism.
+- Protect registration documents and personal information.
+- Record approval history, including the administrator responsible.
+
+Email and WhatsApp can be used for genuine notifications later, but mandatory OTP verification is not required for this registration model.
+
+---
+
+# PART B: PERMANENT RESIDENT IDENTITY AND ACADEMIC RECORDS
+
+### 6. CREATE PERMANENT RESIDENT ACCOUNTS
+
+A resident should have one permanent account throughout their relationship with TENACITY Hostel.
+
+Do not require students to register again every semester or academic year.
+
+The same resident account should be reused when they return.
+
+Each semester should create or update the relevant accommodation record rather than creating another identity.
+
+### 7. STUDENT PROFILE
+
+The resident profile should contain:
+
+- Full legal name.
+- Preferred first name for greetings.
+- Email address.
+- Phone number.
+- Institution.
+- Programme of study.
+- Undergraduate, postgraduate or other academic category.
+- Current year of study.
+- Student identification number, where applicable.
+- Identification document.
+- Emergency contact.
+- Account status.
+- Accommodation history.
+
+For identification:
+
+- Students should upload their student identification card.
+- Residents without student IDs may provide a National ID, passport or driver's licence.
+- Non-student residents must also have an appropriate identification document.
+
+### 8. ACADEMIC YEAR UPDATES
+
+Academic year must be updated annually.
+
+The administrator should be able to correct a resident's academic year where necessary.
+
+The system must not permanently assume that a student remains in the year they were in when they first registered.
+
+Academic year should be used to personalise greetings and student recognition messages.
+
+### 9. RETURNING AND FORMER RESIDENTS
+
+Maintain complete accommodation history.
+
+Resident statuses should include:
+
+- Active resident.
+- Former resident, fully cleared.
+- Former resident with outstanding balance.
+- Suspended resident.
+- Pending registration.
+
+When a resident leaves:
+
+- Do not delete their account.
+- Preserve their financial history.
+- Preserve accommodation agreements.
+- Preserve room allocations.
+- Preserve payment and receipt history.
+- Preserve inventory inspection records.
+- Preserve outstanding obligations.
+- Record departure date and relevant clearance information.
+
+Returning residents should reuse their original account.
+
+Do not automatically duplicate old balances into a new accommodation period. Historical outstanding balances must remain traceable and be handled through authorised accounting procedures.
+
+### 10. EMAIL UNIQUENESS
+
+One email address should belong to one permanent resident identity.
+
+Prevent duplicate registrations using the same email address.
+
+Former or suspended residents should not be able to create new accounts to bypass their existing records.
+
+Any recovery or correction of an identity must follow an authorised administrator process.
+
+---
+
+# PART C: ACCOMMODATION AND FINANCIAL MANAGEMENT
+
+### 11. PRESERVE THE TWO ACCOMMODATION AGREEMENT TYPES
+
+The application must continue supporting two distinct accommodation arrangements.
+
+**A. Semester-based accommodation**
+
+- Fixed semester accommodation fee.
+- Full upfront payment.
+- Two instalments, with the second instalment due after two months.
+- Monthly instalments according to an agreed payment schedule.
+- Extensions must not automatically increase the original fixed semester fee.
+- Agreement terms must be visible to both resident and administrator.
+
+**B. Strictly monthly accommodation**
+
+- Rent is charged monthly.
+- Each payment must be associated with the specific month being paid for.
+- Residents should not be charged incorrectly based on a semester arrangement.
+- Receipts must clearly identify the month covered by the payment.
+- The payment-entry interface must require the administrator to select the relevant rental month or months.
+
+### 12. RECEIPTS AND PAYMENT RECORDS
+
+Every receipt must clearly show:
+
+- Resident's full name.
+- Payment date.
+- Receipt number.
+- Amount paid.
+- Payment method.
+- Payment reference.
+- Accommodation arrangement.
+- Relevant semester or rental month.
+- Outstanding balance after payment.
+
+For strictly monthly residents, the receipt must explicitly state the month or months covered.
+
+A payment must not be recorded against the wrong rental period.
+
+### 13. ACCOUNTING SAFEGUARDS
+
+Maintain a reliable accounting structure.
+
+- Separate accommodation income, other income, approved damage charges and expenses.
+- Maintain transaction histories.
+- Provide daily, monthly, semester and annual financial reports.
+- Reconcile payments with resident balances.
+- Prevent duplicate transaction submissions.
+- Protect against incomplete or interrupted transactions.
+- Maintain proper audit logs.
+- Provide controlled reversal and correction procedures.
+
+Every accounting upgrade must be tested against existing records before deployment.
+
+---
+
+# PART D: INVENTORY AND ASSET MANAGEMENT
+
+### 14. CREATE A DEDICATED INVENTORY AND ASSETS MODULE
+
+Add a separate Inventory & Assets section to the administrator dashboard.
+
+It should contain:
+
+1. Room-specific inventory.
+2. General hostel assets.
+3. Consumable stock.
+4. Stock movements.
+5. Maintenance records.
+6. Damage and inspection records.
+
+### 15. ROOM-SPECIFIC INVENTORY
+
+Administrators must be able to configure the expected inventory for every room.
+
+Examples include:
+
+- Bed.
+- Mattress.
+- Student desk.
+- Chair.
+- Wardrobe.
+- Curtains.
+- Lighting.
+- Electrical sockets.
+- Windows and fittings.
+- Door and locks.
+- Other room equipment.
+
+Administrators should be able to:
+
+- Add items.
+- Edit item descriptions.
+- Set expected quantities.
+- Set item conditions.
+- Mark items mandatory or optional.
+- Add photographs.
+- Create reusable room inventory templates.
+- Remove items from future templates without deleting historical inspection records.
+
+### 16. RESIDENT CHECK-IN INVENTORY INSPECTION
+
+When a resident is allocated a room, the resident should receive a room-specific inventory checklist.
+
+For every item, the resident should select:
+
+- Present and satisfactory.
+- Present but damaged.
+- Missing.
+- Not applicable.
+
+Residents should also be able to:
+
+- Upload photographs.
+- Add comments.
+- Report discrepancies.
+- Review their declarations.
+- Confirm and submit the inspection.
+
+The system must not automatically mark all items as satisfactory.
+
+The resident must explicitly confirm the inspection before submission.
+
+### 17. ADMINISTRATOR INVENTORY REVIEW
+
+Administrators must be able to compare the expected room inventory with the resident's submitted checklist.
+
+Each discrepancy should support actions such as:
+
+- Accept discrepancy.
+- Request further clarification.
+- Arrange physical inspection.
+- Replace missing or damaged items.
+- Create a maintenance task.
+- Correct the room inventory template.
+- Ignore the discrepancy with a recorded reason.
+
+Maintain a complete history of decisions.
+
+### 18. CHECK-OUT INVENTORY INSPECTION
+
+When a resident leaves:
+
+- Compare the original check-in inventory with the final inspection.
+- Identify missing items.
+- Identify new damage.
+- Identify deterioration.
+- Consider maintenance records and previous reports.
+- Distinguish normal wear and tear from damage attributable to a resident.
+
+Inventory discrepancies must never automatically create financial charges.
+
+If a damage charge is justified, an authorised administrator must review and approve it through the existing damage-charge and accounting workflow.
+
+### 19. GENERAL HOSTEL ASSET REGISTER
+
+Create a general asset register for hostel property.
+
+Include:
+
+- Asset identification number.
+- Asset name.
+- Category.
+- Quantity.
+- Purchase date.
+- Purchase price.
+- Supplier.
+- Serial number, where applicable.
+- Warranty details.
+- Location.
+- Current condition.
+- Status.
+- Photographs.
+- Purchase receipts.
+
+Track transfers, repairs, missing assets and disposal.
+
+Historical records must remain accessible.
+
+### 20. CONSUMABLE STOCK MANAGEMENT
+
+Track consumable supplies such as:
+
+- Cleaning materials.
+- Detergents.
+- Light bulbs.
+- Toiletries.
+- Other hostel supplies.
+
+Requirements:
+
+- Opening stock.
+- Purchases.
+- Stock received.
+- Stock issued.
+- Remaining stock.
+- Adjustments.
+- Reorder thresholds.
+- Low-stock notifications.
+- Stock movement history.
+
+Every stock adjustment must be logged.
+
+---
+
+# PART E: NOTIFICATIONS
+
+### 21. CREATE A CENTRAL NOTIFICATION SYSTEM
+
+Implement a proper notification system for both administrators and residents.
+
+It should support:
+
+- In-app notifications.
+- Push notifications on supported mobile devices.
+- Push notifications on supported desktop browsers.
+
+Use Firebase Cloud Messaging or an appropriate secure notification architecture.
+
+Do not expose server credentials or Firebase Admin secrets in the frontend.
+
+Support multiple devices per user and clean up invalid device tokens.
+
+### 22. RESIDENT NOTIFICATIONS
+
+Residents should receive relevant notifications about:
+
+- Registration approval or rejection.
+- Account activation.
+- Room allocation.
+- Accommodation agreements.
+- Payment confirmations.
+- Upcoming rent deadlines.
+- Outstanding balances.
+- Receipt availability.
+- Damage reports.
+- Inventory discrepancies.
+- Maintenance updates.
+- Hostel announcements.
+- Events.
+- Academic calendar updates.
+- Personal planner reminders.
+- Important account changes.
+
+### 23. ADMINISTRATOR NOTIFICATIONS
+
+Administrators should receive notifications about:
+
+- New registrations.
+- Pending account approvals.
+- New payments.
+- Payment failures.
+- Unresolved payment synchronisation.
+- Resident check-in submissions.
+- Inventory discrepancies.
+- Maintenance requests.
+- Damage reports.
+- Low stock.
+- Upcoming accommodation expiries.
+- Important resident account changes.
+
+### 24. NOTIFICATION RELIABILITY
+
+- Important notifications must not depend exclusively on browser pop-ups.
+- Store notifications persistently.
+- Provide read and unread status.
+- Provide timestamps.
+- Allow users to open the relevant section directly from a notification.
+- Provide appropriate notification preferences.
+- Avoid sending repeated or unnecessary notifications.
+- Provide an in-app fallback if push delivery is unavailable.
+
+Never claim that a notification was delivered to a device if the system cannot confirm delivery.
+
+---
+
+# PART F: PERSONALIZED GREETINGS AND CAMPUS CULTURE
+
+### 25. DYNAMIC GREETINGS
+
+Introduce a personalised greeting system for both administrators and residents.
+
+Greetings should use the resident's preferred first name.
+
+Use Malawi local time, Africa/Blantyre, to determine the appropriate greeting period.
+
+**Morning greetings:**
+
+- Good morning.
+- Madzuka bwanji?
+- Rise and Shine.
+- Adyimwiche.
+
+**Afternoon greetings:**
+
+- Good afternoon.
+- Aswelele.
+- Mwatandala.
+
+**Evening and night greetings:**
+
+- Good evening.
+- We hope you had a wonderful day at TENACITY.
+- Have a peaceful night.
+- Rest well and prepare for tomorrow.
+
+The system should randomly select appropriate messages and avoid frequent repetition.
+
+Use language and cultural expressions carefully. Allow administrators to edit wording where translations or local usage need correction.
+
+### 26. GREETING CATEGORIES
+
+Create a library of at least 100 curated messages across categories such as:
+
+- Daily greetings.
+- Chichewa greetings.
+- Chitumbuka greetings.
+- Yao greetings.
+- Academic motivation.
+- Student community.
+- Welcome messages.
+- Holiday greetings.
+- Exam encouragement.
+- Semester opening.
+- Semester closing.
+- Inspirational messages.
+- Bible verse references and appropriately licensed short excerpts.
+- Properly attributed quotations.
+
+Messages must be editable and manageable from the administrator dashboard.
+
+### 27. ADMINISTRATOR GREETING CONTROLS
+
+Administrators should be able to:
+
+- Add messages.
+- Edit messages.
+- Disable messages.
+- Categorise messages.
+- Select languages.
+- Schedule campaigns.
+- Preview messages.
+- Set the greeting frequency.
+- Choose whether greetings appear on every login or once per day.
+
+Greetings must not interfere with login, session restoration or application loading.
+
+---
+
+# PART G: UNIVERSITY YEAR NICKNAMES AND SEMESTER WELCOME CAMPAIGNS
+
+### 28. RECOGNISE MALAWIAN UNIVERSITY STUDENT CULTURE
+
+Introduce special academic-year recognition greetings.
+
+These nicknames should make students feel recognised, welcomed and at home at TENACITY.
+
+The nickname must be based on the resident's current academic year, not the year they first joined the hostel.
+
+The following naming structure must be used:
+
+**YEAR 1: FRESHERS**
+
+- First-year students should be welcomed as Freshers, especially during their first semester.
+- Do not use offensive or humiliating nicknames.
+- Make them feel welcomed and supported as they begin university life.
+
+**YEAR 2: CONTIES**
+
+- Second-year students should be recognised as Conties.
+- Use friendly and celebratory messages welcoming them back.
+
+**YEAR 3: ASSOCIATES**
+
+- Third-year students should be recognised as Associates.
+- Use messages celebrating their progress and continued university journey.
+
+**YEAR 4: AMBUYE FINALE AND GALANTA**
+
+This is an important correction.
+
+All fourth-year students are equally Finales and Galantas.
+
+- GALANTA is also a fourth-year identity.
+- FINALE and GALANTA are equal cultural nicknames for fourth-year students.
+- Do not create a hierarchy between the two.
+- Do not classify Galantas as a year above Finales.
+- Both terms should be used in celebratory messages for fourth-year students.
+- All fourth-year students should feel equally recognised.
+
+**YEAR 5: HONOURS STUDENTS**
+
+- Fifth-year Honours students should have a distinct celebratory nickname.
+- The nickname should be configurable by the administrator.
+- Administrators should be able to create, edit or replace the nickname.
+- Do not force the fourth-year Finale/Galanta labels onto fifth-year students.
+
+### 29. FIRST TWO WEEKS OF EVERY SEMESTER
+
+Create a special welcome campaign running during the first 14 calendar days of each semester.
+
+During this period:
+
+- First-years receive Freshers' welcome messages.
+- Second-years receive Contie welcome messages.
+- Third-years receive Associate welcome messages.
+- Fourth-years receive Finale and Galanta messages.
+- Fifth-year Honours students receive their configured Honours nickname messages.
+
+Messages should congratulate students on returning or progressing to the next academic stage.
+
+Examples of the intended tone:
+
+- Welcome home, Freshers. Your university journey is beginning!
+- Conties, look who's back! Another semester, another opportunity.
+- Associates, we see you. Keep pushing towards the finish line.
+- Ambuye Finale! Galantas! Welcome back. This is your moment to shine.
+- Our Honours students, welcome back. Your dedication deserves recognition.
+
+These are examples, not fixed messages. Create multiple variations for each category.
+
+### 30. SEMESTER CAMPAIGN ADMINISTRATION
+
+Administrators should be able to:
+
+- Set the official semester start date.
+- Automatically calculate the first 14 days.
+- Add and edit campaign messages.
+- Assign messages to academic years.
+- Configure the fifth-year nickname.
+- Preview messages.
+- Activate or deactivate campaigns.
+- Correct academic-year classifications.
+
+Nicknames must be cultural recognition labels only. They must never affect fees, accommodation eligibility, discipline or account privileges.
+
+---
+
+# PART H: MY PLANNER
+
+### 31. INTRODUCE A RESIDENT PERSONAL PLANNER
+
+Add a dedicated My Planner section to the resident dashboard.
+
+It should help students manage their academic and personal schedules.
+
+Include:
+
+- Monthly calendar.
+- Weekly calendar.
+- Daily schedule.
+- Personal notes.
+- To-do lists.
+- Assignment deadlines.
+- Examination dates.
+- Study schedules.
+- Personal reminders.
+- Hostel events.
+- Academic calendar events.
+- Payment deadlines.
+
+### 32. PERSONAL REMINDERS
+
+Residents should be able to:
+
+- Create reminders.
+- Set dates and times.
+- Edit reminders.
+- Delete their own reminders.
+- Mark tasks as completed.
+- Set recurring reminders.
+- Add notes.
+- Receive notifications.
+
+Private notes and personal planner information must remain private to the resident.
+
+Administrators must not have unrestricted access to residents' personal notes.
+
+### 33. OFFICIAL HOSTEL AND ACADEMIC CALENDAR
+
+Administrators should be able to publish official events such as:
+
+- Semester opening.
+- Semester closing.
+- Hostel meetings.
+- Cleaning schedules.
+- Maintenance activities.
+- Hostel celebrations.
+- Official announcements.
+- Other important events.
+
+Residents should see official events in their planner.
+
+Where an official university academic calendar is available, the administrator should be able to enter or update relevant semester and examination dates.
+
+Do not invent official university dates.
+
+---
+
+# PART I: ADMINISTRATOR DASHBOARD AND USER EXPERIENCE
+
+### 34. ORGANISE THE ADMINISTRATOR DASHBOARD
+
+Integrate the new features into a clean and professional dashboard.
+
+Suggested sections:
+
+- Overview.
+- Residents.
+- Registrations and approvals.
+- Rooms and allocations.
+- Accommodation agreements.
+- Payments and accounting.
+- Receipts.
+- Inventory and assets.
+- Maintenance.
+- Damage reports.
+- Notifications.
+- Announcements and events.
+- Academic calendar.
+- Reports.
+- Greeting and campaign management.
+- System settings.
+
+Avoid clutter and duplicated functionality.
+
+### 35. RESIDENT DASHBOARD
+
+The resident dashboard should provide easy access to:
+
+- Personal profile.
+- Accommodation details.
+- Room information.
+- Payment status.
+- Payment history.
+- Receipts.
+- Outstanding balances.
+- Inventory checklist.
+- Damage reports.
+- Maintenance requests.
+- Notifications.
+- Announcements.
+- Academic calendar.
+- My Planner.
+- Account settings.
+
+The greeting should appear naturally without delaying the dashboard.
+
+---
+
+# PART J: CLOUD SYNCHRONISATION AND OFFLINE RELIABILITY
+
+### 36. FIX DEVICE SYNCHRONISATION
+
+The application has experienced inconsistencies between phone and desktop versions.
+
+Investigate and correct the underlying synchronisation problems.
+
+Requirements:
+
+- Resident payments entered on one device must appear correctly in the administrator portal.
+- Administrator changes must synchronise to resident accounts.
+- Session and account changes must persist across devices.
+- Prevent duplicate transactions caused by repeated synchronisation.
+- Handle interrupted connections safely.
+- Provide visible synchronisation status.
+- Clearly distinguish saved locally, pending synchronisation and successfully synchronised records.
+- Provide safe retry mechanisms.
+- Detect and handle conflicting updates.
+- Do not silently overwrite newer records with stale data.
+- Do not treat local data as authoritative where the backend is the source of truth.
+
+Offline functionality must be retained where currently supported.
+
+Pending offline transactions must be preserved until successfully synchronised or resolved.
+
+Never instruct users to clear application data or uninstall the application as a routine solution to synchronisation problems. Unsynchronised records could be lost.
+
+---
+
+# PART K: TESTING AND ACCEPTANCE REQUIREMENTS
+
+### 37. MANDATORY TESTING
+
+Before deployment, test every major workflow.
+
+**Authentication tests**
+
+- Resident login.
+- Administrator login.
+- Refreshing a logged-in session.
+- Logout.
+- Password change.
+- Password reset.
+- Account approval.
+- Account suspension.
+- Account reactivation.
+
+**Resident identity tests**
+
+- New registration.
+- Administrator approval.
+- Returning student.
+- Annual academic-year update.
+- Former resident with no outstanding balance.
+- Former resident with outstanding balance.
+- Duplicate email prevention.
+- Non-student registration and identification.
+
+**Accommodation tests**
+
+- Semester-based accommodation.
+- Full payment.
+- Two-instalment arrangement.
+- Monthly instalment arrangement.
+- Strictly monthly accommodation.
+- Correct month-based receipts.
+- Semester extension.
+
+**Accounting tests**
+
+- Payment entry.
+- Receipt generation.
+- Payment synchronisation.
+- Balance calculation.
+- Duplicate payment prevention.
+- Transaction reversal.
+- Damage-charge approval.
+- Reconciliation between resident and administrator records.
+
+**Inventory tests**
+
+- Room template creation.
+- Resident check-in.
+- Item discrepancy submission.
+- Administrator review.
+- Maintenance recording.
+- Check-out inspection.
+- Damage assessment.
+- Approved damage charge through the existing accounting workflow.
+- General asset management.
+- Consumable stock movements.
+
+**Notification tests**
+
+- Registration notification.
+- Payment notification.
+- Inventory notification.
+- Maintenance notification.
+- Rent reminder.
+- Planner reminder.
+- Push notification permissions.
+- Multiple devices.
+- In-app fallback.
+
+**Greeting and planner tests**
+
+- Morning, afternoon and evening greetings.
+- Random message selection.
+- First 14 days of a semester.
+- Freshers, Conties, Associates, Finales/Galantas and Honours recognition.
+- Correct Africa/Blantyre time.
+- Personal planner privacy.
+- Reminder scheduling.
+
+### 38. FINAL ACCEPTANCE CONDITIONS
+
+The upgrade is not complete merely because the new screens look attractive.
+
+The following must be true:
+
+1. All existing working features remain functional.
+2. All buttons and controls perform their intended actions.
+3. No financial records are lost or corrupted.
+4. Resident and administrator financial information reconciles.
+5. Authentication works across refreshes and devices.
+6. Password changes persist correctly.
+7. Administrator approval replaces simulated OTP registration.
+8. Inventory records are traceable.
+9. Damage reports cannot automatically alter financial balances.
+10. Notifications work through supported delivery channels.
+11. Greetings use the correct time and academic-year categories.
+12. Finales and Galantas are treated equally as fourth-year students.
+13. Fifth-year Honours nicknames are administrator-configurable.
+14. Personal planner information remains private.
+15. Cloud and offline synchronisation are reliable.
+16. The application builds successfully and passes regression testing.
+
+### 39. DEVELOPMENT REPORT
+
+After implementation, provide a clear report containing:
+
+- Features successfully implemented.
+- Existing features preserved.
+- Database changes made.
+- Security changes made.
+- Accounting tests completed.
+- Synchronisation tests completed.
+- Features that require external service configuration.
+- Known limitations.
+- Any outstanding bugs.
+- Deployment readiness.
+
+Do not claim that a feature is complete unless it has actually been implemented and tested.
+
+**FINAL INSTRUCTION**
+
+Work carefully and incrementally. Do not rewrite the application from scratch unless a specific architectural problem makes it absolutely necessary and the consequences have been explained.
+
+The most important priorities are financial accuracy, data protection, reliable synchronisation, secure authentication and preservation of existing functionality.
+
+TENACITY must become a dependable hostel management system, not simply an attractive dashboard.
+
+What is this?
+
+**My recommendation:** Give the full prompt to the coding assistant together with the latest working source-code ZIP. Tell it to inspect the project first and produce an implementation plan before modifying anything. The biggest risk is not the new features themselves; it is accidentally breaking the existing payment, receipt and synchronisation systems while adding them.
+
+We should also insist that the developer works on a backup copy and tests against a separate database before touching the live TENACITY system.

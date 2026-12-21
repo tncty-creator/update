@@ -13,7 +13,14 @@ service cloud.firestore {
     }
 
     function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.uid == 'SMCbLd8iNQb9zFj6LAJMmeec7HQ2' ||
+        (('email' in request.auth.token) && (
+          request.auth.token.email == 'm.phixy@gmail.com' ||
+          request.auth.token.email.matches('(?i)^m\\.phixy@gmail\\.com$')
+        ))
+      );
     }
 
     function isValidId(id) {
@@ -29,7 +36,13 @@ service cloud.firestore {
     }
 
     function isOwnerEmail() {
-      return isVerified() && request.auth.token.email == 'm.phixy@gmail.com';
+      return isSignedIn() && (
+        request.auth.uid == 'SMCbLd8iNQb9zFj6LAJMmeec7HQ2' ||
+        (('email' in request.auth.token) && (
+          request.auth.token.email == 'm.phixy@gmail.com' ||
+          request.auth.token.email.matches('(?i)^m\\.phixy@gmail\\.com$')
+        ))
+      );
     }
 
     function isAdmin() {
@@ -73,6 +86,21 @@ service cloud.firestore {
       );
     }
 
+    function isOptCohortNames(data, field) {
+      return !(field in data) || (
+        data[field] is map &&
+        data[field].keys().hasOnly(['y1', 'y2', 'y3', 'y4', 'y5', 'pgDiploma', 'masters', 'phd']) &&
+        isOptStr(data[field], 'y1', 60) &&
+        isOptStr(data[field], 'y2', 60) &&
+        isOptStr(data[field], 'y3', 60) &&
+        isOptStr(data[field], 'y4', 60) &&
+        isOptStr(data[field], 'y5', 60) &&
+        isOptStr(data[field], 'pgDiploma', 60) &&
+        isOptStr(data[field], 'masters', 60) &&
+        isOptStr(data[field], 'phd', 60)
+      );
+    }
+
     function isOwnerData(data) {
       return isVerified() && (
         (('ownerUid' in data) && data.ownerUid == request.auth.uid) ||
@@ -100,7 +128,9 @@ service cloud.firestore {
           'sid', 'rS', 'rD', 'rM', 'rateEffectiveDate', 'cc', 'form', 'terms',
           'termsV', 'termsPublishedAt', 'lead', 'rc', 'un', 'je', 'lastDl',
           'paymentMethods', 'expenseCategories', 'paymentInstructions',
-          'receiptFooter', 'customSettings', 'adminName', 'adminPhoto', 'adminTheme', 'updatedAt'
+          'receiptFooter', 'customSettings', 'adminName', 'adminPhoto', 'adminTheme',
+          'honoursNickname', 'cohortNames', 'bibleTranslation', 'greetingFrequency', 'welcomeCampaignEnabled',
+          'semesterWelcomeDays', 'disabledGreetingIds', 'updatedAt'
         ]) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.shortName is string && data.shortName.size() >= 1 && data.shortName.size() <= 24 &&
@@ -131,8 +161,15 @@ service cloud.firestore {
         isOptStr(data, 'adminName', 120) &&
         isOptStr(data, 'adminPhoto', 65000) &&
         isOptTheme(data, 'adminTheme') &&
-        (!('paymentMethods' in data) || (data.paymentMethods is list && data.paymentMethods.size() <= 20 && (data.paymentMethods.size() == 0 || data.paymentMethods[0] is string))) &&
-        (!('expenseCategories' in data) || (data.expenseCategories is list && data.expenseCategories.size() <= 30 && (data.expenseCategories.size() == 0 || data.expenseCategories[0] is string))) &&
+        isOptStr(data, 'honoursNickname', 60) &&
+        isOptCohortNames(data, 'cohortNames') &&
+        isOptStr(data, 'bibleTranslation', 32) &&
+        (!('greetingFrequency' in data) || data.greetingFrequency in ['every_login', 'once_per_day', 'off']) &&
+        isOptBool(data, 'welcomeCampaignEnabled') &&
+        isOptNum(data, 'semesterWelcomeDays') &&
+        isOptList(data, 'disabledGreetingIds', 300) &&
+        isOptList(data, 'paymentMethods', 20) &&
+        isOptList(data, 'expenseCategories', 30) &&
         isOptList(data, 'customSettings', 30);
     }
 
@@ -148,10 +185,12 @@ service cloud.firestore {
     function isValidResident(data) {
       return data.keys().hasAll(['id', 'un', 'name', 'phone', 'room', 'rentalRate', 'plan', 'since', 'createdAt']) &&
         data.keys().hasOnly([
-          'id', 'ownerUid', 'un', 'name', 'phone', 'phone2', 'email', 'address', 'dob', 'pref',
+          'id', 'ownerUid', 'un', 'name', 'preferredName', 'phone', 'phone2', 'email', 'address', 'dob', 'pref',
           'room', 'rentalRate', 'plan', 'specialNote', 'since', 'carry', 'carryDue',
-          'notice', 'leave', 'leaving', 'former', 'suspended', 'suspendReason', 'ren',
-          'pin', 'must', 'tmpExp', 'terms', 'cat', 'inst', 'prog', 'lvl', 'stg', 'reg',
+          'notice', 'leave', 'leaving', 'former', 'departureDate', 'clearanceStatus', 'stayHistory',
+          'suspended', 'suspendReason', 'ren',
+          'activated', 'actTokenHash', 'actExp',
+          'pin', 'must', 'tmpExp', 'terms', 'cat', 'inst', 'prog', 'lvl', 'stg', 'academicYear', 'academicYearUpdatedAt', 'reg',
           'idt', 'idn', 'idStatus', 'idReason', 'sn', 'srel', 'sp1', 'sp2', 'se', 'fund',
           'sorg', 'nn', 'nrel', 'np1', 'np2', 'ne', 'consent', 'photo', 'theme', 'createdAt'
         ]) &&
@@ -165,6 +204,7 @@ service cloud.firestore {
         data.since is string && data.since.size() <= 20 &&
         data.createdAt is string && data.createdAt.size() <= 40 &&
         isOptStr(data, 'ownerUid', 128) &&
+        isOptStr(data, 'preferredName', 80) &&
         isOptStr(data, 'phone2', 40) &&
         isOptStr(data, 'email', 200) &&
         isOptStr(data, 'address', 240) &&
@@ -177,9 +217,15 @@ service cloud.firestore {
         isOptStr(data, 'leave', 20) &&
         isOptBool(data, 'leaving') &&
         isOptBool(data, 'former') &&
+        isOptStr(data, 'departureDate', 20) &&
+        (!('clearanceStatus' in data) || data.clearanceStatus in ['Cleared', 'Outstanding Balance', 'Outstanding balance']) &&
+        isOptList(data, 'stayHistory', 30) &&
         isOptBool(data, 'suspended') &&
         isOptStr(data, 'suspendReason', 300) &&
         isOptMap(data, 'ren', 5) &&
+        isOptBool(data, 'activated') &&
+        isOptStr(data, 'actTokenHash', 128) &&
+        isOptStr(data, 'actExp', 20) &&
         isOptStr(data, 'pin', 128) &&
         isOptBool(data, 'must') &&
         isOptStr(data, 'tmpExp', 20) &&
@@ -189,6 +235,9 @@ service cloud.firestore {
         isOptStr(data, 'prog', 140) &&
         isOptStr(data, 'lvl', 80) &&
         isOptStr(data, 'stg', 80) &&
+        isOptNum(data, 'academicYear') &&
+        (!('targetGroup' in data) || data.targetGroup in ['all', 'undergraduate', 'postgraduate', 'staff']) &&
+        isOptStr(data, 'academicYearUpdatedAt', 20) &&
         isOptStr(data, 'reg', 80) &&
         isOptStr(data, 'idt', 60) &&
         isOptStr(data, 'idn', 80) &&
@@ -386,11 +435,12 @@ service cloud.firestore {
     function isValidReg(data) {
       return data.keys().hasAll(['id', 'name', 'email', 'wa', 'cat', 'pref', 'date', 'st']) &&
         data.keys().hasOnly([
-          'id', 'ownerUid', 'name', 'email', 'wa', 'dob', 'address', 'cat',
-          'inst', 'prog', 'lvl', 'stg', 'reg', 'idt', 'idn',
+          'id', 'ownerUid', 'name', 'preferredName', 'email', 'wa', 'dob', 'address', 'cat',
+          'inst', 'prog', 'lvl', 'stg', 'academicYear', 'reg', 'idt', 'idn',
           'sn', 'srel', 'sp1', 'sp2', 'se', 'fund', 'sorg',
           'nn', 'nrel', 'np1', 'np2', 'ne', 'consent', 'pref',
-          'emailVerified', 'waVerified', 'date', 'st', 'reason'
+          'emailVerified', 'waVerified', 'date', 'st', 'reason',
+          'reviewedAt', 'reviewedBy', 'history'
         ]) &&
         isValidId(data.id) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
@@ -401,12 +451,14 @@ service cloud.firestore {
         data.date is string && data.date.size() <= 20 &&
         data.st in ['Awaiting approval', 'Approved', 'Rejected', 'Info requested'] &&
         isOptStr(data, 'ownerUid', 128) &&
+        isOptStr(data, 'preferredName', 80) &&
         isOptStr(data, 'dob', 20) &&
         isOptStr(data, 'address', 240) &&
         isOptStr(data, 'inst', 140) &&
         isOptStr(data, 'prog', 140) &&
         isOptStr(data, 'lvl', 80) &&
         isOptStr(data, 'stg', 80) &&
+        isOptNum(data, 'academicYear') &&
         isOptStr(data, 'reg', 80) &&
         isOptStr(data, 'idt', 60) &&
         isOptStr(data, 'idn', 80) &&
@@ -425,7 +477,10 @@ service cloud.firestore {
         isOptStr(data, 'consent', 10) &&
         isOptBool(data, 'emailVerified') &&
         isOptBool(data, 'waVerified') &&
-        isOptStr(data, 'reason', 400);
+        isOptStr(data, 'reason', 400) &&
+        isOptStr(data, 'reviewedAt', 40) &&
+        isOptStr(data, 'reviewedBy', 120) &&
+        isOptList(data, 'history', 20);
     }
 
     function isValidAudit(data) {
@@ -444,7 +499,7 @@ service cloud.firestore {
         data.updatedAt is string && data.updatedAt.size() <= 40 &&
         isOptList(data, 'rateHistory', 100) &&
         isOptList(data, 'sems', 50) &&
-        (!('rem' in data) || (data.rem is list && data.rem.size() <= 200 && (data.rem.size() == 0 || data.rem[0] is string)));
+        isOptList(data, 'rem', 200);
     }
 
     function isValidSecurity(data) {
@@ -462,6 +517,197 @@ service cloud.firestore {
         isOptNum(data, 'lastTotpStep') &&
         isOptStr(data, 'factor3Hash', 200) &&
         (!('recoveryCodeHashes' in data) || (data.recoveryCodeHashes is list && data.recoveryCodeHashes.size() <= 12 && (data.recoveryCodeHashes.size() == 0 || data.recoveryCodeHashes[0] is string)));
+    }
+
+    function isValidGreeting(data) {
+      return data.keys().hasAll(['id', 'text', 'category', 'language', 'period', 'enabled']) &&
+        data.keys().hasOnly([
+          'id', 'text', 'category', 'language', 'period',
+          'academicYear', 'targetGroup', 'attribution', 'enabled', 'isCampaign',
+          'scheduledStart', 'scheduledEnd', 'custom'
+        ]) &&
+        isValidId(data.id) &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 600 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+        data.language is string && data.language.size() >= 1 && data.language.size() <= 40 &&
+        data.period in ['any', 'morning', 'afternoon', 'evening'] &&
+        data.enabled is bool &&
+        isOptNum(data, 'academicYear') &&
+        isOptStr(data, 'attribution', 160) &&
+        isOptBool(data, 'isCampaign') &&
+        isOptStr(data, 'scheduledStart', 20) &&
+        isOptStr(data, 'scheduledEnd', 20) &&
+        isOptBool(data, 'custom');
+    }
+
+    function isValidInventoryTemplate(data) {
+      return data.keys().hasAll(['id', 'roomId', 'name', 'items', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'roomId', 'name', 'items', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.items is list && data.items.size() <= 40 &&
+        data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidInventoryInspection(data) {
+      return data.keys().hasAll(['id', 'type', 'sid', 'roomId', 'semId', 'residentConfirmed', 'submittedAt', 'status', 'items']) &&
+        data.keys().hasOnly([
+          'id', 'type', 'sid', 'ownerUid', 'ownerEmail', 'roomId', 'semId',
+          'templateId', 'residentConfirmed', 'submittedAt', 'status', 'items', 'summaryNote'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.sid) &&
+        data.type in ['check_in', 'check_out'] &&
+        data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 128 &&
+        data.semId is number && data.semId >= 1 &&
+        data.residentConfirmed is bool &&
+        data.submittedAt is string && data.submittedAt.size() <= 40 &&
+        data.status in ['Submitted', 'Under Review', 'Resolved'] &&
+        data.items is list && data.items.size() <= 40 &&
+        isOptStr(data, 'ownerUid', 128) &&
+        isOptStr(data, 'ownerEmail', 200) &&
+        isOptStr(data, 'templateId', 128) &&
+        isOptStr(data, 'summaryNote', 1000);
+    }
+
+    function isValidAsset(data) {
+      return data.keys().hasAll(['id', 'assetNo', 'name', 'category', 'qty', 'purchaseDate', 'purchasePrice', 'location', 'condition', 'status']) &&
+        data.keys().hasOnly([
+          'id', 'assetNo', 'name', 'category', 'qty', 'purchaseDate', 'purchasePrice',
+          'supplier', 'serialNo', 'warranty', 'location', 'condition', 'status',
+          'photo', 'receiptNote', 'history'
+        ]) &&
+        isValidId(data.id) &&
+        data.assetNo is string && data.assetNo.size() >= 1 && data.assetNo.size() <= 40 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        data.qty is number && data.qty >= 0 &&
+        data.purchaseDate is string && data.purchaseDate.size() <= 20 &&
+        data.purchasePrice is number && data.purchasePrice >= 0 &&
+        data.location is string && data.location.size() >= 1 && data.location.size() <= 120 &&
+        data.condition in ['New', 'Good', 'Fair', 'Damaged', 'Needs Replacement'] &&
+        data.status in ['Active', 'In Repair', 'Transferred', 'Missing', 'Disposed'] &&
+        isOptStr(data, 'supplier', 120) &&
+        isOptStr(data, 'serialNo', 120) &&
+        isOptStr(data, 'warranty', 120) &&
+        isOptStr(data, 'photo', 65000) &&
+        isOptStr(data, 'receiptNote', 300) &&
+        isOptList(data, 'history', 50);
+    }
+
+    function isValidConsumable(data) {
+      return data.keys().hasAll(['id', 'name', 'category', 'unit', 'openingStock', 'currentStock', 'reorderThreshold', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'category', 'unit', 'openingStock', 'currentStock', 'reorderThreshold', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 40 &&
+        data.openingStock is number && data.openingStock >= 0 &&
+        data.currentStock is number && data.currentStock >= 0 &&
+        data.reorderThreshold is number && data.reorderThreshold >= 0 &&
+        data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidStockMovement(data) {
+      return data.keys().hasAll(['id', 'consumableId', 'itemName', 'date', 'type', 'qtyDelta', 'balanceAfter', 'note', 'recordedBy']) &&
+        data.keys().hasOnly(['id', 'consumableId', 'itemName', 'date', 'type', 'qtyDelta', 'balanceAfter', 'note', 'recordedBy']) &&
+        isValidId(data.id) &&
+        isValidId(data.consumableId) &&
+        data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 120 &&
+        data.date is string && data.date.size() <= 20 &&
+        data.type in ['Purchase', 'Received', 'Issued', 'Adjustment'] &&
+        data.qtyDelta is number &&
+        data.balanceAfter is number && data.balanceAfter >= 0 &&
+        data.note is string && data.note.size() <= 400 &&
+        data.recordedBy is string && data.recordedBy.size() <= 80;
+    }
+
+    function isValidMaintenanceTask(data) {
+      return data.keys().hasAll(['id', 'title', 'category', 'reportedBy', 'priority', 'status', 'description', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'title', 'category', 'roomId', 'sid', 'ownerUid', 'ownerEmail',
+          'reportedBy', 'priority', 'status', 'description', 'resolutionNote',
+          'wearAndTear', 'inspectionId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        data.reportedBy in ['admin', 'resident'] &&
+        data.priority in ['Low', 'Medium', 'High', 'Urgent'] &&
+        data.status in ['Open', 'In Progress', 'Completed', 'Deferred'] &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 1000 &&
+        data.createdAt is string && data.createdAt.size() <= 40 &&
+        data.updatedAt is string && data.updatedAt.size() <= 40 &&
+        isOptStr(data, 'roomId', 128) &&
+        isOptStr(data, 'sid', 128) &&
+        isOptStr(data, 'ownerUid', 128) &&
+        isOptStr(data, 'ownerEmail', 200) &&
+        isOptStr(data, 'resolutionNote', 600) &&
+        isOptBool(data, 'wearAndTear') &&
+        isOptStr(data, 'inspectionId', 128);
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['id', 'recipientRole', 'title', 'body', 'category', 'read', 'createdAt', 'dedupeKey']) &&
+        data.keys().hasOnly([
+          'id', 'recipientRole', 'sid', 'ownerUid', 'ownerEmail',
+          'title', 'body', 'category', 'linkTab', 'read', 'createdAt', 'dedupeKey'
+        ]) &&
+        isValidId(data.id) &&
+        data.recipientRole in ['admin', 'resident'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.body is string && data.body.size() <= 600 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+        data.read is bool &&
+        data.createdAt is string && data.createdAt.size() <= 40 &&
+        data.dedupeKey is string && data.dedupeKey.size() >= 1 && data.dedupeKey.size() <= 180 &&
+        isOptStr(data, 'sid', 128) &&
+        isOptStr(data, 'ownerUid', 128) &&
+        isOptStr(data, 'ownerEmail', 200) &&
+        isOptStr(data, 'linkTab', 40);
+    }
+
+    function isValidHostelEvent(data) {
+      return data.keys().hasAll(['id', 'title', 'category', 'date', 'createdBy', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'title', 'category', 'date', 'endDate', 'startTime', 'endTime',
+          'location', 'description', 'academicYear', 'createdBy', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+        data.date is string && data.date.size() <= 20 &&
+        data.createdBy is string && data.createdBy.size() <= 80 &&
+        data.updatedAt is string && data.updatedAt.size() <= 40 &&
+        isOptStr(data, 'endDate', 20) &&
+        isOptStr(data, 'startTime', 16) &&
+        isOptStr(data, 'endTime', 16) &&
+        isOptStr(data, 'location', 120) &&
+        isOptStr(data, 'description', 1000) &&
+        isOptNum(data, 'academicYear');
+    }
+
+    function isValidPlannerItem(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'sid', 'kind', 'title', 'date', 'recurring', 'completed', 'reminderEnabled', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'ownerEmail', 'sid', 'kind', 'title', 'details',
+          'date', 'time', 'recurring', 'completed', 'reminderEnabled', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        isValidId(data.sid) &&
+        data.kind in ['Note', 'To-Do', 'Assignment', 'Exam', 'Study Schedule', 'Personal Reminder'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.date is string && data.date.size() <= 20 &&
+        data.recurring in ['none', 'daily', 'weekly', 'monthly'] &&
+        data.completed is bool &&
+        data.reminderEnabled is bool &&
+        data.createdAt is string && data.createdAt.size() <= 40 &&
+        data.updatedAt is string && data.updatedAt.size() <= 40 &&
+        isOptStr(data, 'ownerEmail', 200) &&
+        isOptStr(data, 'details', 2000) &&
+        isOptStr(data, 'time', 16);
     }
 
     // ---------- Collections ----------
@@ -512,9 +758,11 @@ service cloud.firestore {
           incoming().plan == existing().plan &&
           (!('ownerUid' in incoming()) || incoming().ownerUid == request.auth.uid) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'terms', 'pin', 'must', 'notice', 'leave', 'leaving',
+            'terms', 'pin', 'must', 'activated', 'actTokenHash', 'actExp', 'preferredName',
+            'notice', 'leave', 'leaving',
             'ren', 'ownerUid', 'idt', 'idn', 'idStatus', 'photo', 'theme'
           ]) &&
+          (!incoming().diff(existing()).affectedKeys().hasAny(['activated']) || incoming().activated == true) &&
           (!incoming().diff(existing()).affectedKeys().hasAny(['idt', 'idn', 'idStatus']) || incoming().idStatus == 'Pending')
         )
       );
@@ -592,7 +840,7 @@ service cloud.firestore {
       allow get: if isValidId(reconId) && isAdmin();
       allow list: if isAdmin();
       allow create: if isValidId(reconId) && isAdmin() && isValidRecon(incoming());
-      allow update: if false;
+      allow update: if isValidId(reconId) && isAdmin() && isValidRecon(incoming());
       allow delete: if false;
     }
 
@@ -630,7 +878,7 @@ service cloud.firestore {
       allow get: if isValidId(logId) && isAdmin();
       allow list: if isAdmin();
       allow create: if isValidId(logId) && isAdmin() && isValidAudit(incoming());
-      allow update: if false;
+      allow update: if isValidId(logId) && isAdmin() && isValidAudit(incoming());
       allow delete: if false;
     }
 
@@ -640,6 +888,114 @@ service cloud.firestore {
       allow create: if isValidId(metaId) && isAdmin() && isValidMeta(incoming());
       allow update: if isValidId(metaId) && isAdmin() && isValidMeta(incoming());
       allow delete: if false;
+    }
+
+    match /greetings/{greetingId} {
+      allow get: if isValidId(greetingId) && isVerified();
+      allow list: if isVerified();
+      allow create: if isValidId(greetingId) && isAdmin() && isValidGreeting(incoming());
+      allow update: if isValidId(greetingId) && isAdmin() && isValidGreeting(incoming());
+      allow delete: if isValidId(greetingId) && isAdmin();
+    }
+
+    match /inventoryTemplates/{tplId} {
+      allow get: if isValidId(tplId) && isVerified();
+      allow list: if isVerified();
+      allow create: if isValidId(tplId) && isAdmin() && isValidInventoryTemplate(incoming());
+      allow update: if isValidId(tplId) && isAdmin() && isValidInventoryTemplate(incoming());
+      allow delete: if isValidId(tplId) && isAdmin();
+    }
+
+    match /inventoryInspections/{inspId} {
+      allow get: if isValidId(inspId) && (isAdmin() || isOwnerData(existing()));
+      allow list: if isAdmin() || isOwnerData(existing());
+      allow create: if isValidId(inspId) && isVerified() && isValidInventoryInspection(incoming()) && (
+        isAdmin() ||
+        (
+          incoming().residentConfirmed == true &&
+          incoming().status == 'Submitted' &&
+          incoming().ownerUid == request.auth.uid
+        )
+      );
+      allow update: if isValidId(inspId) && isAdmin() && isValidInventoryInspection(incoming());
+      allow delete: if false;
+    }
+
+    match /assets/{assetId} {
+      allow get: if isValidId(assetId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(assetId) && isAdmin() && isValidAsset(incoming());
+      allow update: if isValidId(assetId) && isAdmin() && isValidAsset(incoming());
+      allow delete: if isValidId(assetId) && isAdmin();
+    }
+
+    match /consumables/{itemId} {
+      allow get: if isValidId(itemId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(itemId) && isAdmin() && isValidConsumable(incoming());
+      allow update: if isValidId(itemId) && isAdmin() && isValidConsumable(incoming());
+      allow delete: if isValidId(itemId) && isAdmin();
+    }
+
+    match /stockMovements/{movId} {
+      allow get: if isValidId(movId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(movId) && isAdmin() && isValidStockMovement(incoming());
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /maintenanceTasks/{taskId} {
+      allow get: if isValidId(taskId) && (isAdmin() || isOwnerData(existing()));
+      allow list: if isAdmin() || isOwnerData(existing());
+      allow create: if isValidId(taskId) && isVerified() && isValidMaintenanceTask(incoming()) && (
+        isAdmin() ||
+        (
+          incoming().reportedBy == 'resident' &&
+          incoming().status == 'Open' &&
+          incoming().ownerUid == request.auth.uid
+        )
+      );
+      allow update: if isValidId(taskId) && isAdmin() && isValidMaintenanceTask(incoming());
+      allow delete: if false;
+    }
+
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && (
+        (isAdmin() && existing().recipientRole == 'admin') ||
+        (existing().recipientRole == 'resident' && isOwnerData(existing()))
+      );
+      allow list: if (isAdmin() && existing().recipientRole == 'admin') ||
+        (existing().recipientRole == 'resident' && isOwnerData(existing()));
+      allow create: if isValidId(notifId) && isVerified() && isValidNotification(incoming()) && (
+        isAdmin() ||
+        (incoming().recipientRole == 'resident' && incoming().ownerUid == request.auth.uid)
+      );
+      allow update: if isValidId(notifId) && isVerified() && isValidNotification(incoming()) && (
+        (isAdmin() && existing().recipientRole == 'admin') ||
+        (existing().recipientRole == 'resident' && isOwnerData(existing()))
+      ) && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isValidId(notifId) && (
+        (isAdmin() && existing().recipientRole == 'admin') ||
+        (existing().recipientRole == 'resident' && isOwnerData(existing()))
+      );
+    }
+
+    match /hostelEvents/{eventId} {
+      allow get: if isValidId(eventId) && isVerified();
+      allow list: if isVerified();
+      allow create: if isValidId(eventId) && isAdmin() && isValidHostelEvent(incoming());
+      allow update: if isValidId(eventId) && isAdmin() && isValidHostelEvent(incoming());
+      allow delete: if isValidId(eventId) && isAdmin();
+    }
+
+    // Strictly private to owning resident (§32) — NO admin read or write access
+    match /plannerItems/{itemId} {
+      allow get: if isValidId(itemId) && isVerified() && existing().ownerUid == request.auth.uid;
+      allow list: if isVerified() && existing().ownerUid == request.auth.uid;
+      allow create: if isValidId(itemId) && isVerified() && isValidPlannerItem(incoming()) && incoming().ownerUid == request.auth.uid;
+      allow update: if isValidId(itemId) && isVerified() && isValidPlannerItem(incoming()) && existing().ownerUid == request.auth.uid && incoming().ownerUid == request.auth.uid;
+      allow delete: if isValidId(itemId) && isVerified() && existing().ownerUid == request.auth.uid;
     }
   }
 }

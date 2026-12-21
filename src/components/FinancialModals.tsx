@@ -8,10 +8,13 @@ import {
   addDays,
   addMonths,
   fmtMoney,
+  genActivationCode,
   genTempPassword,
   getPortalUrl,
   hashPw,
   monthLabel,
+  parseAcademicYearFromStage,
+  stageFromAcademicYear,
   today,
   uid,
   waLink,
@@ -52,6 +55,7 @@ export const ResidentFormModal: React.FC<
     editing?: Resident | null;
     prefill?: {
       name?: string;
+      preferredName?: string;
       phone?: string;
       email?: string;
       cat?: 'Student' | 'Non-student resident';
@@ -60,19 +64,24 @@ export const ResidentFormModal: React.FC<
       rid?: string;
       extra?: Partial<Resident>;
     } | null;
-    onCreated?: (resident: Resident, tempPassword: string) => void;
+    onCreated?: (resident: Resident, tempPassword: string, activationCode?: string) => void;
   }
 > = ({ open, onClose, state, updateState, notify, editing, prefill, onCreated }) => {
   const isNew = !editing;
   const [name, setName] = useState('');
+  const [preferredName, setPreferredName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [cat, setCat] = useState<'Student' | 'Non-student resident'>('Student');
+  const [academicYear, setAcademicYear] = useState<string>('');
   const [roomId, setRoomId] = useState('');
   const [plan, setPlan] = useState<RentalPlan | ''>('monthly');
   const [rentalRate, setRentalRate] = useState('');
   const [since, setSince] = useState(today());
   const [specialNote, setSpecialNote] = useState('');
+  const [activationMode, setActivationMode] = useState<'activation_link' | 'temp_password'>(
+    'activation_link'
+  );
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -80,9 +89,13 @@ export const ResidentFormModal: React.FC<
     setError('');
     if (editing) {
       setName(editing.name);
+      setPreferredName(editing.preferredName || '');
       setPhone(editing.phone || '');
       setEmail(editing.email || '');
       setCat(editing.cat || 'Student');
+      const yr =
+        editing.academicYear ?? parseAcademicYearFromStage(editing.stg);
+      setAcademicYear(yr ? String(yr) : '');
       setRoomId(editing.room || '');
       setPlan(editing.plan);
       setRentalRate(String(editing.rentalRate || 0));
@@ -90,9 +103,15 @@ export const ResidentFormModal: React.FC<
       setSpecialNote(editing.specialNote || '');
     } else {
       setName(prefill?.name || '');
+      setPreferredName(prefill?.preferredName || prefill?.extra?.preferredName || '');
       setPhone(prefill?.phone || '');
       setEmail(prefill?.email || '');
       setCat(prefill?.cat || 'Student');
+      const yr =
+        prefill?.extra?.academicYear ??
+        parseAcademicYearFromStage(prefill?.extra?.stg);
+      setAcademicYear(yr ? String(yr) : '1');
+      setActivationMode('activation_link');
       const firstOpenRoom = state.rooms.find(
         (r) =>
           getRoomOccupancyCount(state, r.id, state.cfg.start, state.cfg.end) < r.cap
@@ -133,6 +152,23 @@ export const ResidentFormModal: React.FC<
       setError('Enter the resident full name.');
       return;
     }
+
+    // Enforce permanent one-email-per-resident uniqueness across ALL residents (active, former, suspended)
+    const cleanEmail = email.trim().toLowerCase();
+    if (cleanEmail) {
+      const dupRes = state.students.find(
+        (s) => s.id !== editing?.id && (s.email || '').toLowerCase() === cleanEmail
+      );
+      if (dupRes) {
+        setError(
+          dupRes.former
+            ? `Email ${cleanEmail} belongs to former resident ${dupRes.name} (${dupRes.un}). Open their profile and use "Reactivate returning resident" instead of creating a duplicate account.`
+            : `Email ${cleanEmail} already belongs to ${dupRes.name} (${dupRes.un}). Each email address maps to one permanent resident identity.`
+        );
+        return;
+      }
+    }
+
     if (!roomId) {
       setError('Choose a room for this resident.');
       return;
@@ -177,8 +213,15 @@ export const ResidentFormModal: React.FC<
       return;
     }
 
+    const parsedYear =
+      cat === 'Student' && ['1', '2', '3', '4', '5'].includes(academicYear)
+        ? (Number(academicYear) as 1 | 2 | 3 | 4 | 5)
+        : undefined;
+
     if (isNew) {
-      const tempPw = genTempPassword();
+      const useLink = activationMode === 'activation_link';
+      const tempPw = useLink ? '' : genTempPassword();
+      const actCode = useLink ? genActivationCode() : undefined;
       let createdResident: Resident | null = null;
       const ok = updateState((d) => {
         d.cfg.un = (d.cfg.un || 0) + 1;
@@ -189,18 +232,40 @@ export const ResidentFormModal: React.FC<
           id,
           un,
           name: cleanName,
+          preferredName: preferredName.trim() || undefined,
           phone: phone.trim(),
-          email: email.trim().toLowerCase() || undefined,
+          email: cleanEmail || undefined,
           pref: prefill?.pref || 'WhatsApp',
           cat,
+          academicYear: parsedYear ?? prefill?.extra?.academicYear,
+          stg: parsedYear
+            ? stageFromAcademicYear(parsedYear)
+            : prefill?.extra?.stg,
+          academicYearUpdatedAt: parsedYear ? today() : undefined,
           room: roomId,
           rentalRate: finalRate,
           plan,
           specialNote: specialNote.trim() || undefined,
           since: since || today(),
-          pin: hashPw(tempPw),
-          must: true,
-          tmpExp: addDays(today(), 7),
+          activated: !useLink,
+          actTokenHash: actCode ? hashPw(actCode) : undefined,
+          actExp: actCode ? addDays(today(), 7) : undefined,
+          pin: tempPw ? hashPw(tempPw) : '',
+          must: !useLink,
+          tmpExp: !useLink ? addDays(today(), 7) : undefined,
+          stayHistory: [
+            {
+              id: uid(),
+              semId: d.cfg.sid,
+              semName: d.cfg.sem,
+              roomId,
+              roomName: room.name,
+              plan,
+              rentalRate: finalRate,
+              startDate: since || today(),
+              clearanceStatus: 'Active',
+            },
+          ],
           createdAt: today(),
         };
         d.students.push(res);
@@ -239,7 +304,21 @@ export const ResidentFormModal: React.FC<
         }
         if (prefill?.rid) {
           const reg = d.regs.find((r) => r.id === prefill.rid);
-          if (reg) reg.st = 'Approved';
+          if (reg) {
+            const nowIso = new Date().toISOString();
+            reg.st = 'Approved';
+            reg.reviewedAt = nowIso;
+            reg.reviewedBy = 'Administrator';
+            reg.history = [
+              ...(reg.history || []),
+              {
+                at: nowIso,
+                action: 'Approved',
+                by: 'Administrator',
+                note: `Admitted to ${room.name} (${un})`,
+              },
+            ];
+          }
         }
 
         d.log.push({
@@ -255,7 +334,7 @@ export const ResidentFormModal: React.FC<
       if (ok && createdResident) {
         notify(`${cleanName} saved successfully.`, 'success');
         onClose();
-        onCreated?.(createdResident, tempPw);
+        onCreated?.(createdResident, tempPw, actCode);
       }
     } else if (editing) {
       const ok = updateState((d) => {
@@ -263,9 +342,19 @@ export const ResidentFormModal: React.FC<
         if (!target) return;
         const oldRate = target.rentalRate;
         target.name = cleanName;
+        target.preferredName = preferredName.trim() || undefined;
         target.phone = phone.trim();
-        target.email = email.trim().toLowerCase() || undefined;
+        target.email = cleanEmail || undefined;
         target.cat = cat;
+        if (cat === 'Student' && parsedYear) {
+          if (target.academicYear !== parsedYear) {
+            target.academicYearUpdatedAt = today();
+          }
+          target.academicYear = parsedYear;
+          target.stg = stageFromAcademicYear(parsedYear);
+        } else if (cat !== 'Student') {
+          target.academicYear = undefined;
+        }
         target.room = roomId;
         target.plan = plan;
         target.rentalRate = finalRate;
@@ -322,7 +411,7 @@ export const ResidentFormModal: React.FC<
     >
       <form onSubmit={handleSave} className="space-y-4">
         <div className="grid sm:grid-cols-2 gap-3">
-          <Field label="Full name *">
+          <Field label="Full legal name *">
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -331,6 +420,17 @@ export const ResidentFormModal: React.FC<
               autoFocus
             />
           </Field>
+          <Field label="Preferred first name (greetings)">
+            <input
+              value={preferredName}
+              onChange={(e) => setPreferredName(e.target.value)}
+              placeholder="e.g. Chiko (optional)"
+              className={inputCls}
+            />
+          </Field>
+        </div>
+
+        <div className="grid sm:grid-cols-2 gap-3">
           <Field label="Resident category">
             <select
               value={cat}
@@ -341,6 +441,24 @@ export const ResidentFormModal: React.FC<
               <option value="Non-student resident">Non-student resident</option>
             </select>
           </Field>
+          {cat === 'Student' ? (
+            <Field label="Current academic year">
+              <select
+                value={academicYear}
+                onChange={(e) => setAcademicYear(e.target.value)}
+                className={inputCls}
+              >
+                <option value="1">Year 1 (Fresher)</option>
+                <option value="2">Year 2 (Contie)</option>
+                <option value="3">Year 3 (Associate)</option>
+                <option value="4">Year 4 (Ambuye Finale & Galanta)</option>
+                <option value="5">Year 5 (Honours)</option>
+                <option value="">Research / Other stage</option>
+              </select>
+            </Field>
+          ) : (
+            <div />
+          )}
         </div>
 
         <div className="grid sm:grid-cols-2 gap-3">
@@ -352,7 +470,7 @@ export const ResidentFormModal: React.FC<
               className={inputCls}
             />
           </Field>
-          <Field label="Email address (optional)">
+          <Field label="Email address (unique permanent ID)">
             <input
               type="email"
               value={email}
@@ -455,6 +573,25 @@ export const ResidentFormModal: React.FC<
           </Field>
         )}
 
+        {isNew && (
+          <Field label="Account activation method">
+            <select
+              value={activationMode}
+              onChange={(e) =>
+                setActivationMode(e.target.value as 'activation_link' | 'temp_password')
+              }
+              className={inputCls}
+            >
+              <option value="activation_link">
+                Secure 7-day activation link &amp; code (resident chooses own password)
+              </option>
+              <option value="temp_password">
+                Issue 7-day temporary password (for offline hand-off)
+              </option>
+            </select>
+          </Field>
+        )}
+
         {error && (
           <div
             role="alert"
@@ -484,7 +621,8 @@ export const CredentialsModal: React.FC<{
   state: HostelState;
   resident: Resident | null;
   tempPassword: string;
-}> = ({ open, onClose, state, resident, tempPassword }) => {
+  activationCode?: string;
+}> = ({ open, onClose, state, resident, tempPassword, activationCode }) => {
   const [copied, setCopied] = useState(false);
   const [portalUrl, setPortalUrl] = useState(() => getPortalUrl());
 
@@ -495,16 +633,42 @@ export const CredentialsModal: React.FC<{
   if (!resident) return null;
 
   const cleanUrl = portalUrl.trim();
-  const message = [
-    `Welcome to ${state.cfg.name}. Your resident account is active.`,
-    cleanUrl ? `Sign in here: ${cleanUrl}` : '',
-    `Username: ${resident.un} (or your WhatsApp number/email)`,
-    `Temporary password: ${tempPassword} (valid for 7 days)`,
-    `You will be asked to choose your own password on first sign-in.`,
-    state.cfg.slogan ? `${state.cfg.slogan}.` : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const isActivationFlow = Boolean(activationCode);
+  let activationUrl = cleanUrl;
+  if (isActivationFlow && cleanUrl && activationCode) {
+    try {
+      const u = new URL(cleanUrl);
+      u.searchParams.set('activate', activationCode);
+      u.searchParams.set('u', resident.un);
+      activationUrl = u.toString();
+    } catch {
+      const sep = cleanUrl.includes('?') ? '&' : '?';
+      activationUrl = `${cleanUrl}${sep}activate=${encodeURIComponent(activationCode)}&u=${encodeURIComponent(resident.un)}`;
+    }
+  }
+
+  const greetingName = resident.preferredName?.trim() || resident.name.split(' ')[0];
+  const message = isActivationFlow
+    ? [
+        `Hello ${greetingName}, your ${state.cfg.name} registration has been approved!`,
+        `Resident ID / Username: ${resident.un}`,
+        activationUrl ? `Activate your account & set your password here (valid 7 days): ${activationUrl}` : '',
+        `Activation code: ${activationCode}`,
+        resident.email ? `Or tap "Continue with Google" using ${resident.email}.` : '',
+        state.cfg.slogan ? `${state.cfg.slogan}.` : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : [
+        `Welcome to ${state.cfg.name}. Your resident account is active.`,
+        cleanUrl ? `Sign in here: ${cleanUrl}` : '',
+        `Username: ${resident.un} (or your WhatsApp number/email)`,
+        `Temporary password: ${tempPassword} (valid for 7 days)`,
+        `You will be asked to choose your own password on first sign-in.`,
+        state.cfg.slogan ? `${state.cfg.slogan}.` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
 
   const copyText = () => {
     navigator.clipboard?.writeText(message);
@@ -516,8 +680,8 @@ export const CredentialsModal: React.FC<{
     <Modal
       open={open}
       onClose={onClose}
-      title="Resident account created"
-      subtitle={`Send sign-in details to ${resident.name}`}
+      title={isActivationFlow ? 'Account approved · Activation link' : 'Resident account credentials'}
+      subtitle={`Send ${isActivationFlow ? 'activation details' : 'sign-in details'} to ${resident.name}`}
       maxWidth="max-w-md"
     >
       <div className="space-y-4">
@@ -529,13 +693,15 @@ export const CredentialsModal: React.FC<{
             </div>
           </div>
           <div>
-            <div className="text-[var(--ui-muted)]">Temporary password</div>
+            <div className="text-[var(--ui-muted)]">
+              {isActivationFlow ? '7-day activation code' : 'Temporary password'}
+            </div>
             <div className="font-mono font-bold text-sm text-[var(--ui-heading)] mt-0.5">
-              {tempPassword}
+              {isActivationFlow ? activationCode : tempPassword}
             </div>
           </div>
         </div>
-        <Field label="Sign-in link included in message">
+        <Field label="Portal URL included in activation/sign-in link">
           <input
             type="url"
             value={portalUrl}
@@ -544,7 +710,7 @@ export const CredentialsModal: React.FC<{
             className={inputCls}
           />
         </Field>
-        <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-subtle)] p-3 text-xs text-[var(--ui-muted)] leading-relaxed whitespace-pre-wrap">
+        <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-subtle)] p-3 text-xs text-[var(--ui-muted)] leading-relaxed whitespace-pre-wrap break-all">
           {message}
         </div>
         {portalUrl.includes('ais-dev-') && (
@@ -553,7 +719,9 @@ export const CredentialsModal: React.FC<{
           </div>
         )}
         <p className="text-xs text-[var(--ui-subtle)] leading-relaxed">
-          Once published, paste your permanent live URL above. Residents signing in from their own phones should tap <strong>Continue with Google</strong> using the email saved on their profile.
+          {isActivationFlow
+            ? 'The resident uses the activation link/code to set their own password (it activates immediately and never prompts for a second password change), or signs in with Google using their registered email.'
+            : 'Once published, paste your permanent live URL above. Residents signing in from their own phones can also tap Continue with Google using the email saved on their profile.'}
         </p>
         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--ui-border)]">
           <Button variant="secondary" size="sm" onClick={copyText}>
@@ -623,6 +791,7 @@ export const PaymentModal: React.FC<
   const [method, setMethod] = useState<PaymentMethod>('Airtel Money');
   const [ref, setRef] = useState('');
   const [periodLabel, setPeriodLabel] = useState('');
+  const [strictMonth, setStrictMonth] = useState(today().slice(0, 7));
   const [advMonths, setAdvMonths] = useState(1);
   const [advStartMonth, setAdvStartMonth] = useState(addMonths(today(), 1).slice(0, 7));
   const [error, setError] = useState('');
@@ -636,16 +805,19 @@ export const PaymentModal: React.FC<
     setAmt('');
     setMethod('Airtel Money');
     setRef('');
+    const curYm = today().slice(0, 7);
+    setStrictMonth(curYm);
     setAdvMonths(1);
     setAdvStartMonth(addMonths(today(), 1).slice(0, 7));
     if (purpose === 'damage') setPeriodLabel('Damage recovery');
     else if (purpose === 'advance')
       setPeriodLabel(monthLabel(addMonths(today(), 1).slice(0, 7)));
     else if (purpose === 'refund') setPeriodLabel(`Refund · ${state.cfg.sem}`);
-    else setPeriodLabel(monthLabel(today().slice(0, 7)));
+    else setPeriodLabel(monthLabel(curYm));
   }, [open, purpose, presetResidentId, activeResidents, state.cfg.sem]);
 
   const selectedResident = state.students.find((s) => s.id === sid);
+  const isStrictMonthlyRent = selectedResident?.plan === 'strict' && purpose === 'rent';
   const selectedFin = selectedResident
     ? getResidentFinancials(state, selectedResident)
     : null;
@@ -720,10 +892,17 @@ export const PaymentModal: React.FC<
       return;
     }
 
+    if (isStrictMonthlyRent && !strictMonth) {
+      setError('Select the specific rental month covered by this strictly monthly payment.');
+      return;
+    }
+
     const finalPeriodLabel =
       purpose === 'advance'
         ? advanceAllocations.map((a) => a.period).join(', ')
-        : periodLabel.trim() || state.cfg.sem;
+        : isStrictMonthlyRent
+          ? monthLabel(strictMonth)
+          : periodLabel.trim() || state.cfg.sem;
 
     if (asPending) {
       const ok = updateState((d) => {
@@ -984,6 +1163,24 @@ export const PaymentModal: React.FC<
               </div>
             )}
           </div>
+        ) : isStrictMonthlyRent ? (
+          <Field label="Specific rental month covered (Strictly monthly) *">
+            <div className="space-y-1.5">
+              <input
+                type="month"
+                value={strictMonth}
+                onChange={(e) => {
+                  setStrictMonth(e.target.value);
+                  if (e.target.value) setPeriodLabel(monthLabel(e.target.value));
+                }}
+                className={inputCls}
+                required
+              />
+              <div className="text-[11px] text-[var(--ui-muted)]">
+                Receipt will explicitly record: <b>{strictMonth ? monthLabel(strictMonth) : 'Select month'}</b>
+              </div>
+            </div>
+          </Field>
         ) : (
           <Field label="Rental period / payment description">
             <input
@@ -1110,9 +1307,25 @@ export const ReversePaymentModal: React.FC<
 
 /* ---------------- Damage Charge Modal ---------------- */
 export const DamageFormModal: React.FC<
-  BaseProps & { presetResidentId?: string }
-> = ({ open, onClose, state, updateState, notify, presetResidentId }) => {
-  const residents = useMemo(() => state.students.filter((s) => !s.former), [state.students]);
+  BaseProps & {
+    presetResidentId?: string;
+    presetDesc?: string;
+    presetEvidence?: string;
+  }
+> = ({
+  open,
+  onClose,
+  state,
+  updateState,
+  notify,
+  presetResidentId,
+  presetDesc,
+  presetEvidence,
+}) => {
+  const residents = useMemo(
+    () => state.students.filter((s) => !s.former || s.id === presetResidentId),
+    [state.students, presetResidentId]
+  );
   const [sid, setSid] = useState('');
   const [date, setDate] = useState(today());
   const [desc, setDesc] = useState('');
@@ -1124,11 +1337,11 @@ export const DamageFormModal: React.FC<
     if (!open) return;
     setSid(presetResidentId || residents[0]?.id || '');
     setDate(today());
-    setDesc('');
+    setDesc(presetDesc || '');
     setAmt('');
-    setEvidenceNote('');
+    setEvidenceNote(presetEvidence || '');
     setError('');
-  }, [open, presetResidentId, residents]);
+  }, [open, presetResidentId, presetDesc, presetEvidence, residents]);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();

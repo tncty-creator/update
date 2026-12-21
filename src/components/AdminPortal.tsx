@@ -23,12 +23,20 @@ import {
   Printer,
   RotateCcw,
   Palette,
+  Sparkles,
+  Boxes,
+  CalendarDays,
+  Bell,
+  Menu,
+  X,
 } from 'lucide-react';
 import {
   PLAN_SHORT,
   addDays,
   addMonths,
   fmtMoney,
+  parseAcademicYearFromStage,
+  stageFromAcademicYear,
   today,
   uid,
   waLink,
@@ -66,6 +74,16 @@ import {
   StayFormModal,
 } from './FinancialModals';
 import { CustomizationPanel } from './CustomizationPanel';
+import { GreetingBanner, GreetingManagerView } from './GreetingsView';
+import { InventoryAssetsView } from './InventoryAssetsView';
+import { CalendarEventsView } from './CalendarEventsView';
+import { NotificationBellButton, NotificationsPanel } from './NotificationsCenter';
+import {
+  deliverBrowserNotification,
+  generateRoleNotifications,
+  loadNotificationPrefs,
+  registerCurrentDevice,
+} from '../lib/notifications';
 import { ReceiptModal } from './ReceiptModal';
 import { ResidentDetailModal } from './ResidentDetailModal';
 import { SettingsPanel } from './SettingsPanel';
@@ -89,7 +107,11 @@ type AdminTab =
   | 'payments'
   | 'rooms'
   | 'damages'
+  | 'inventory'
   | 'accounts'
+  | 'calendar'
+  | 'notifications'
+  | 'greetings'
   | 'customize'
   | 'settings';
 
@@ -139,6 +161,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   onRevertThemePreview,
 }) => {
   const [tab, setTab] = useState<AdminTab>('overview');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [resFilter, setResFilter] = useState<
     'all' | 'defaulter' | 'part' | 'paid' | 'former'
@@ -151,6 +174,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [editingResident, setEditingResident] = useState<Resident | null>(null);
   const [admitPrefill, setAdmitPrefill] = useState<{
     name?: string;
+    preferredName?: string;
     phone?: string;
     email?: string;
     cat?: 'Student' | 'Non-student resident';
@@ -163,6 +187,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [credModal, setCredModal] = useState<{
     resident: Resident;
     tempPw: string;
+    activationCode?: string;
   } | null>(null);
 
   const [selectedResidentId, setSelectedResidentId] = useState<string | null>(null);
@@ -174,18 +199,67 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [receiptPayment, setReceiptPayment] = useState<Payment | null>(null);
   const [reverseTarget, setReverseTarget] = useState<Payment | null>(null);
   const [damagePresetId, setDamagePresetId] = useState<string | undefined>(undefined);
+  const [damagePresetDesc, setDamagePresetDesc] = useState<string | undefined>(undefined);
+  const [damagePresetEvidence, setDamagePresetEvidence] = useState<string | undefined>(undefined);
   const [damageModalOpen, setDamageModalOpen] = useState(false);
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
   const [roomModalOpen, setRoomModalOpen] = useState(false);
   const [editingRoom, setEditingRoom] = useState<Room | null>(null);
   const [stayModalOpen, setStayModalOpen] = useState(false);
   const [checkoutStay, setCheckoutStay] = useState<HolidayStay | null>(null);
+  const [notifPrefs, setNotifPrefs] = useState(() =>
+    registerCurrentDevice('admin', loadNotificationPrefs('admin'))
+  );
+
+  const adminNotifications = useMemo(
+    () => (state.notifications || []).filter((n) => n.recipientRole === 'admin'),
+    [state.notifications]
+  );
+  const unreadNotifCount = useMemo(
+    () => adminNotifications.filter((n) => !n.read).length,
+    [adminNotifications]
+  );
+
+  const triggerAdminNotificationCheck = () => {
+    if (!notifPrefs.inAppEnabled) return;
+    const generated = generateRoleNotifications(state, {
+      role: 'admin',
+      prefs: notifPrefs,
+    });
+    if (generated.length > 0) {
+      updateState((d) => {
+        const keys = new Set((d.notifications || []).map((n) => n.dedupeKey));
+        const toAdd = generated.filter((g) => !keys.has(g.dedupeKey));
+        if (toAdd.length > 0) {
+          d.notifications = [...(d.notifications || []), ...toAdd];
+        }
+      });
+      if (notifPrefs.browserNotificationsEnabled) {
+        generated.slice(0, 2).forEach((n) => deliverBrowserNotification(n.title, n.body));
+      }
+    }
+  };
+
+  useEffect(() => {
+    triggerAdminNotificationCheck();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    state.regs.length,
+    state.pend.length,
+    state.dmg.length,
+    state.inventoryInspections?.length,
+    state.maintenanceTasks?.length,
+    state.consumables?.length,
+  ]);
 
   // Management drawers
   const [remindersOpen, setRemindersOpen] = useState(false);
   const [requestsOpen, setRequestsOpen] = useState(false);
   const [appsOpen, setAppsOpen] = useState(false);
   const [regsOpen, setRegsOpen] = useState(false);
+  const [regNotes, setRegNotes] = useState<Record<string, string>>({});
+  const [yearAdvanceOpen, setYearAdvanceOpen] = useState(false);
+  const [yearAdvanceSelection, setYearAdvanceSelection] = useState<Record<string, boolean>>({});
   const [semEndOpen, setSemEndOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
@@ -302,7 +376,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     [state.req]
   );
   const pendingRegs = useMemo(
-    () => state.regs.filter((r) => r.st === 'Awaiting approval'),
+    () =>
+      state.regs.filter(
+        (r) => r.st === 'Awaiting approval' || r.st === 'Info requested'
+      ),
     [state.regs]
   );
   const activeApps = useMemo(
@@ -502,23 +579,118 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     e.target.value = '';
   };
 
+  const advanceCandidates = useMemo(() => {
+    return activeResidents
+      .filter((s) => (s.cat || 'Student') === 'Student')
+      .map((s) => {
+        const currentYear = s.academicYear ?? parseAcademicYearFromStage(s.stg);
+        if (!currentYear || currentYear >= 5) return null;
+        return {
+          resident: s,
+          fromYear: currentYear,
+          toYear: (currentYear + 1) as 2 | 3 | 4 | 5,
+        };
+      })
+      .filter(
+        (x): x is { resident: Resident; fromYear: 1 | 2 | 3 | 4; toYear: 2 | 3 | 4 | 5 } =>
+          Boolean(x)
+      );
+  }, [activeResidents]);
+
+  const openYearAdvanceModal = () => {
+    const sel: Record<string, boolean> = {};
+    advanceCandidates.forEach((c) => {
+      sel[c.resident.id] = true;
+    });
+    setYearAdvanceSelection(sel);
+    setYearAdvanceOpen(true);
+  };
+
+  const handleConfirmYearAdvance = () => {
+    const selectedIds = advanceCandidates
+      .filter((c) => yearAdvanceSelection[c.resident.id])
+      .map((c) => c.resident.id);
+    if (selectedIds.length === 0) {
+      notify('Select at least one student to advance.', 'info');
+      return;
+    }
+    const ok = updateState((d) => {
+      let count = 0;
+      for (const id of selectedIds) {
+        const target = d.students.find((s) => s.id === id);
+        if (!target) continue;
+        const curYr = target.academicYear ?? parseAcademicYearFromStage(target.stg);
+        if (!curYr || curYr >= 5) continue;
+        const nextYr = (curYr + 1) as 2 | 3 | 4 | 5;
+        target.academicYear = nextYr;
+        target.stg = stageFromAcademicYear(nextYr);
+        target.academicYearUpdatedAt = today();
+        count += 1;
+      }
+      if (count > 0) {
+        d.log.push({
+          t: new Date().toISOString(),
+          m: `Annual academic year advancement completed for ${count} student(s).`,
+          actor: 'Administrator',
+          cat: 'Resident',
+        });
+      }
+    });
+    if (ok) {
+      setYearAdvanceOpen(false);
+      notify(`Advanced academic year for ${selectedIds.length} student(s).`, 'success');
+    }
+  };
+
   const handleRollSemester = () => {
     const newStart = addDays(state.cfg.end, 14);
     const newEnd = addMonths(newStart, 4);
     const ok = updateState((d) => {
+      const closedSemName = d.cfg.sem;
+      const closedSid = d.cfg.sid;
       d.sems.push({
-        sid: d.cfg.sid,
-        name: d.cfg.sem,
+        sid: closedSid,
+        name: closedSemName,
         start: d.cfg.start,
         end: d.cfg.end,
         closed: today(),
       });
-      const nextSid = d.cfg.sid + 1;
+      const nextSid = closedSid + 1;
+      const nextSemName = `Semester ${nextSid}`;
       d.students
         .filter((s) => !s.former)
         .forEach((s) => {
           const fin = getResidentFinancials(d, s);
           const rm = d.rooms.find((r) => r.id === s.room);
+          const owed = fin.outstandingBalance > 0.5 || fin.damageOutstanding > 0.5;
+          const clearance: 'Cleared' | 'Outstanding Balance' = owed
+            ? 'Outstanding Balance'
+            : 'Cleared';
+          const hist = [...(s.stayHistory || [])];
+          const existingIdx = hist.findIndex((h) => h.semId === closedSid && !h.departureDate);
+          if (existingIdx >= 0) {
+            hist[existingIdx] = {
+              ...hist[existingIdx],
+              endDate: today(),
+              departureDate: today(),
+              clearanceStatus: clearance,
+            };
+          } else {
+            hist.push({
+              id: uid(),
+              semId: closedSid,
+              semName: closedSemName,
+              roomId: s.room,
+              roomName: rm?.name || s.room,
+              plan: s.plan,
+              rentalRate: s.rentalRate,
+              startDate: s.since,
+              endDate: today(),
+              departureDate: today(),
+              clearanceStatus: clearance,
+            });
+          }
+
           if (s.ren?.st === 'Renewal approved') {
             const newRate =
               s.plan === 'strict'
@@ -526,6 +698,18 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 : rm && rm.cap > 1
                   ? d.cfg.rD
                   : d.cfg.rS;
+            hist.push({
+              id: uid(),
+              semId: nextSid,
+              semName: nextSemName,
+              roomId: s.room,
+              roomName: rm?.name || s.room,
+              plan: s.plan,
+              rentalRate: newRate,
+              startDate: newStart,
+              clearanceStatus: 'Active',
+            });
+            s.stayHistory = hist;
             s.carry = fin.outstandingBalance;
             s.carryDue = newStart;
             s.rentalRate = newRate;
@@ -533,10 +717,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             delete s.leave;
             delete s.ren;
           } else {
+            s.stayHistory = hist;
             s.leave = today();
+            s.departureDate = today();
+            s.clearanceStatus = clearance;
             s.ren = { st: 'Left', at: today() };
             s.rentalRate = 0;
-            if (fin.outstandingBalance > 0.5 || fin.damageOutstanding > 0.5) {
+            if (owed) {
               s.leaving = true;
               s.carry = fin.outstandingBalance;
             } else {
@@ -544,14 +731,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             }
           }
         });
-      d.cfg.sem = `Semester ${nextSid}`;
+      d.cfg.sem = nextSemName;
       d.cfg.start = newStart;
       d.cfg.end = newEnd;
       d.cfg.sid = nextSid;
       d.rem = [];
       d.log.push({
         t: new Date().toISOString(),
-        m: `New semester started: Semester ${nextSid} (${newStart} to ${newEnd})`,
+        m: `New semester started: ${nextSemName} (${newStart} to ${newEnd})`,
         actor: 'Administrator',
         cat: 'System',
       });
@@ -572,7 +759,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     },
     { id: 'rooms', label: 'Rooms', icon: <BedDouble className="w-4 h-4" /> },
     { id: 'damages', label: 'Damages', icon: <AlertTriangle className="w-4 h-4" /> },
+    { id: 'inventory', label: 'Inventory & Assets', icon: <Boxes className="w-4 h-4" /> },
     { id: 'accounts', label: 'Accounts', icon: <BarChart3 className="w-4 h-4" /> },
+    { id: 'calendar', label: 'Calendar & Events', icon: <CalendarDays className="w-4 h-4" /> },
+    {
+      id: 'notifications',
+      label: unreadNotifCount > 0 ? `Notifications (${unreadNotifCount})` : 'Notifications',
+      icon: <Bell className="w-4 h-4" />,
+    },
+    { id: 'greetings', label: 'Greetings', icon: <Sparkles className="w-4 h-4" /> },
     { id: 'customize', label: 'Customize', icon: <Palette className="w-4 h-4" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
   ];
@@ -598,9 +793,25 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       title: 'Damage register',
       subtitle: 'Property damages are billed and recovered separately from rentals.',
     },
+    inventory: {
+      title: 'Inventory, assets & maintenance',
+      subtitle: 'Room checklists, check-in/out inspections, hostel assets, consumables, and repairs.',
+    },
     accounts: {
       title: 'Accounts & reconciliation',
       subtitle: 'Double-entry ledger, statements, holiday stays, and automated balancing checks.',
+    },
+    calendar: {
+      title: 'Calendar & announcements',
+      subtitle: 'Publish official hostel meetings, cleaning schedules, announcements, and academic/exam dates.',
+    },
+    notifications: {
+      title: 'Notifications center',
+      subtitle: 'Persistent alerts for registrations, payments, inventory discrepancies, maintenance, and low stock.',
+    },
+    greetings: {
+      title: 'Greetings & campaigns',
+      subtitle: 'Manage 115+ cultural messages, Blantyre time rotation, and 14-day semester campaigns.',
     },
     customize: {
       title: 'Customize appearance',
@@ -715,6 +926,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         {/* Top Bar Contract: clean single row */}
         <header className="sticky top-0 z-20 h-16 bg-[var(--ui-surface)] border-b border-[var(--ui-border)] px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 no-print">
           <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open navigation menu"
+              className="lg:hidden p-2 rounded-lg border border-[var(--ui-border-strong)] text-[var(--ui-heading)] hover:bg-[var(--ui-surface-subtle)] cursor-pointer shrink-0"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
             <div className="lg:hidden bg-white rounded-lg p-1 border border-[var(--ui-border)] shrink-0">
               <BrandLogo className="h-7 w-auto" />
             </div>
@@ -739,6 +958,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 onOpenConflicts={onOpenConflicts}
               />
             </div>
+            <NotificationBellButton
+              unreadCount={unreadNotifCount}
+              onClick={() => setTab('notifications')}
+            />
             <Button
               variant="primary"
               size="sm"
@@ -787,11 +1010,58 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           </div>
         </header>
 
+        {/* Mobile Full Navigation Drawer (< lg) */}
+        {mobileMenuOpen && (
+          <div className="lg:hidden fixed inset-0 z-40 flex no-print">
+            <div
+              className="fixed inset-0 bg-black/50"
+              onClick={() => setMobileMenuOpen(false)}
+            />
+            <div className="relative z-10 w-72 max-w-[85vw] bg-[var(--ui-sidebar)] text-[var(--ui-sidebar-text)] h-full flex flex-col p-4 overflow-y-auto shadow-2xl">
+              <div className="flex items-center justify-between pb-3 mb-3 border-b border-white/10">
+                <span className="font-display font-bold text-sm truncate">{state.cfg.name}</span>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  aria-label="Close navigation menu"
+                  className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex-1 space-y-1">
+                {navItems.map((item) => {
+                  const active = tab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setTab(item.id);
+                        setMobileMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium cursor-pointer ${
+                        active
+                          ? 'bg-white/15 text-[var(--ui-sidebar-text)]'
+                          : 'text-[var(--ui-sidebar-muted)] hover:bg-[var(--ui-sidebar-hover)]'
+                      }`}
+                    >
+                      {item.icon}
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Scrollable Workspace */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-10 max-w-7xl w-full mx-auto">
           {/* ---------------- OVERVIEW TAB (exact Master Spec §24 card order!) ---------------- */}
           {tab === 'overview' && (
             <div className="space-y-6 animate-view-in">
+              <GreetingBanner state={state} role="admin" />
               {/* Alerts row */}
               {(reminders.length > 0 || backupDue || !recon.balanced) && (
                 <div className="space-y-2">
@@ -1127,6 +1397,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     onClick={() => setRequestsOpen(true)}
                   >
                     Change requests ({openRequests.length})
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={openYearAdvanceModal}
+                  >
+                    Advance academic years
                   </Button>
                   <Button
                     variant="secondary"
@@ -1744,6 +2021,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             </div>
           )}
 
+          {/* ---------------- INVENTORY & ASSETS TAB ---------------- */}
+          {tab === 'inventory' && (
+            <InventoryAssetsView
+              state={state}
+              updateState={updateState}
+              notify={notify}
+              onReferToDamage={(rid, desc, evidence) => {
+                setDamagePresetId(rid);
+                setDamagePresetDesc(desc);
+                setDamagePresetEvidence(evidence);
+                setDamageModalOpen(true);
+              }}
+            />
+          )}
+
           {/* ---------------- ACCOUNTS TAB ---------------- */}
           {tab === 'accounts' && (
             <AccountsView
@@ -1753,6 +2045,66 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               onAddExpense={() => setExpenseModalOpen(true)}
               onAddStay={() => setStayModalOpen(true)}
               onCheckoutStay={(stay) => setCheckoutStay(stay)}
+            />
+          )}
+
+          {/* ---------------- CALENDAR & EVENTS TAB ---------------- */}
+          {tab === 'calendar' && (
+            <CalendarEventsView
+              state={state}
+              updateState={updateState}
+              notify={notify}
+            />
+          )}
+
+          {/* ---------------- NOTIFICATIONS TAB ---------------- */}
+          {tab === 'notifications' && (
+            <NotificationsPanel
+              role="admin"
+              notifications={adminNotifications}
+              prefs={notifPrefs}
+              prefsScopeKey="admin"
+              onUpdatePrefs={setNotifPrefs}
+              onMarkRead={(id) => {
+                updateState((d) => {
+                  const target = (d.notifications || []).find((x) => x.id === id);
+                  if (target) target.read = true;
+                });
+              }}
+              onMarkAllRead={() => {
+                updateState((d) => {
+                  (d.notifications || []).forEach((x) => {
+                    if (x.recipientRole === 'admin') x.read = true;
+                  });
+                });
+              }}
+              onDeleteNotification={(id) => {
+                updateState((d) => {
+                  d.notifications = (d.notifications || []).filter((x) => x.id !== id);
+                });
+              }}
+              onClearRead={() => {
+                updateState((d) => {
+                  d.notifications = (d.notifications || []).filter(
+                    (x) => !(x.recipientRole === 'admin' && x.read)
+                  );
+                });
+              }}
+              onNavigateTab={(targetTab) => setTab(targetTab as AdminTab)}
+              onRefreshNotifications={() => {
+                triggerAdminNotificationCheck();
+                notify('Checked for new alerts.', 'info');
+              }}
+              notify={notify}
+            />
+          )}
+
+          {/* ---------------- GREETINGS TAB ---------------- */}
+          {tab === 'greetings' && (
+            <GreetingManagerView
+              state={state}
+              updateState={updateState}
+              notify={notify}
             />
           )}
 
@@ -1859,7 +2211,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         notify={notify}
         editing={editingResident}
         prefill={admitPrefill}
-        onCreated={(res, tmp) => setCredModal({ resident: res, tempPw: tmp })}
+        onCreated={(res, tmp, actCode) =>
+          setCredModal({ resident: res, tempPw: tmp, activationCode: actCode })
+        }
       />
 
       <CredentialsModal
@@ -1868,6 +2222,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         state={state}
         resident={credModal?.resident || null}
         tempPassword={credModal?.tempPw || ''}
+        activationCode={credModal?.activationCode}
       />
 
       <ResidentDetailModal
@@ -1893,6 +2248,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         onOpenReceipt={(p) => setReceiptPayment(p)}
         onReversePayment={(p) => setReverseTarget(p)}
         onIssuedPassword={(res, tempPw) => setCredModal({ resident: res, tempPw })}
+        onIssuedActivation={(res, activationCode) =>
+          setCredModal({ resident: res, tempPw: '', activationCode })
+        }
       />
 
       <PaymentModal
@@ -1925,11 +2283,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
       <DamageFormModal
         open={damageModalOpen}
-        onClose={() => setDamageModalOpen(false)}
+        onClose={() => {
+          setDamageModalOpen(false);
+          setDamagePresetDesc(undefined);
+          setDamagePresetEvidence(undefined);
+        }}
         state={state}
         updateState={updateState}
         notify={notify}
         presetResidentId={damagePresetId}
+        presetDesc={damagePresetDesc}
+        presetEvidence={damagePresetEvidence}
       />
 
       <ExpenseFormModal
@@ -2079,8 +2443,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         open={regsOpen}
         onClose={() => setRegsOpen(false)}
         title="Self-registration requests"
-        subtitle="Review applicant details and admit directly without re-typing."
-        maxWidth="max-w-lg"
+        subtitle="Review applicant details & ID before approving and issuing an activation link."
+        maxWidth="max-w-xl"
       >
         <div className="space-y-3">
           {pendingRegs.length === 0 ? (
@@ -2088,75 +2452,249 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               No pending self-registration requests.
             </p>
           ) : (
-            pendingRegs.map((r) => (
-              <div key={r.id} className="rounded-lg border border-[var(--ui-border)] p-3.5 space-y-2">
-                <div className="flex justify-between gap-2">
-                  <div>
-                    <div className="font-semibold text-sm text-[var(--ui-heading)]">{r.name}</div>
-                    <div className="text-xs text-[var(--ui-muted)]">
-                      {r.cat} · {r.email} · {r.wa}
+            pendingRegs.map((r) => {
+              const noteVal = regNotes[r.id] || '';
+              const inferredYr = r.academicYear ?? parseAcademicYearFromStage(r.stg);
+              return (
+                <div key={r.id} className="rounded-xl border border-[var(--ui-border)] p-4 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap justify-between gap-2">
+                    <div>
+                      <div className="font-semibold text-sm text-[var(--ui-heading)]">
+                        {r.name}
+                        {r.preferredName ? ` (${r.preferredName})` : ''}
+                      </div>
+                      <div className="text-[var(--ui-muted)]">
+                        {r.cat} · {r.email} · {r.wa}
+                      </div>
+                      {r.cat === 'Student' && (
+                        <div className="text-[var(--ui-muted)]">
+                          {r.inst || '-'} · {r.prog || '-'} · {r.stg || '-'}
+                          {r.reg ? ` · Reg: ${r.reg}` : ''}
+                        </div>
+                      )}
+                      <div className="text-[var(--ui-muted)]">
+                        ID: {r.idt || 'Not specified'} {r.idn ? `(${r.idn})` : ''} · Sponsor: {r.sn || '-'} ({r.sp1 || '-'})
+                      </div>
+                    </div>
+                    <StatusLabel tone={r.st === 'Info requested' ? 'amber' : 'teal'}>
+                      {r.st}
+                    </StatusLabel>
+                  </div>
+
+                  {r.idimg && (
+                    <img
+                      src={r.idimg}
+                      alt={`Submitted ID for ${r.name}`}
+                      className="max-h-36 rounded-lg border border-[var(--ui-border)] object-contain"
+                    />
+                  )}
+
+                  {r.reason && (
+                    <div className="rounded-lg bg-[var(--ui-surface-subtle)] px-3 py-1.5 text-[var(--ui-muted)]">
+                      Review note: {r.reason}
+                    </div>
+                  )}
+
+                  {r.history && r.history.length > 0 && (
+                    <div className="text-[11px] text-[var(--ui-subtle)] space-y-0.5">
+                      {r.history.map((h, i) => (
+                        <div key={i}>
+                          {h.at.slice(0, 10)} · {h.action} by {h.by}
+                          {h.note ? `: ${h.note}` : ''}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <input
+                    value={noteVal}
+                    onChange={(e) => setRegNotes({ ...regNotes, [r.id]: e.target.value })}
+                    placeholder="Optional note / reason (required for info request or rejection)"
+                    className={inputCls}
+                  />
+
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => {
+                        setRegsOpen(false);
+                        setEditingResident(null);
+                        setAdmitPrefill({
+                          rid: r.id,
+                          name: r.name,
+                          preferredName: r.preferredName,
+                          phone: r.wa,
+                          email: r.email,
+                          cat: r.cat,
+                          pref: r.pref,
+                          extra: {
+                            preferredName: r.preferredName,
+                            dob: r.dob,
+                            address: r.address,
+                            inst: r.inst,
+                            prog: r.prog,
+                            lvl: r.lvl,
+                            stg: r.stg,
+                            academicYear: inferredYr,
+                            reg: r.reg,
+                            idt: r.idt,
+                            idn: r.idn,
+                            idimg: r.idimg,
+                            idStatus: r.idimg ? 'Pending' : undefined,
+                            sn: r.sn,
+                            srel: r.srel,
+                            sp1: r.sp1,
+                            fund: r.fund,
+                            nn: r.nn,
+                            nrel: r.nrel,
+                            np1: r.np1,
+                            consent: r.consent,
+                          },
+                        });
+                        setResidentFormOpen(true);
+                      }}
+                    >
+                      Approve &amp; allocate room
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        if (!noteVal.trim()) {
+                          notify('Enter what additional info or document is needed.', 'error');
+                          return;
+                        }
+                        const nowIso = new Date().toISOString();
+                        updateState((d) => {
+                          const target = d.regs.find((x) => x.id === r.id);
+                          if (!target) return;
+                          target.st = 'Info requested';
+                          target.reason = noteVal.trim();
+                          target.reviewedAt = nowIso;
+                          target.reviewedBy = 'Administrator';
+                          target.history = [
+                            ...(target.history || []),
+                            {
+                              at: nowIso,
+                              action: 'Info requested',
+                              by: 'Administrator',
+                              note: noteVal.trim(),
+                            },
+                          ];
+                          d.log.push({
+                            t: nowIso,
+                            m: `Registration info requested for ${target.name}: ${noteVal.trim()}`,
+                            actor: 'Administrator',
+                            cat: 'Resident',
+                          });
+                        });
+                        setRegNotes({ ...regNotes, [r.id]: '' });
+                        notify('Information request recorded.', 'info');
+                      }}
+                    >
+                      Request info
+                    </Button>
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      onClick={() => {
+                        const why = noteVal.trim() || 'Application declined by administrator';
+                        const nowIso = new Date().toISOString();
+                        updateState((d) => {
+                          const target = d.regs.find((x) => x.id === r.id);
+                          if (!target) return;
+                          target.st = 'Rejected';
+                          target.reason = why;
+                          target.reviewedAt = nowIso;
+                          target.reviewedBy = 'Administrator';
+                          target.history = [
+                            ...(target.history || []),
+                            {
+                              at: nowIso,
+                              action: 'Rejected',
+                              by: 'Administrator',
+                              note: why,
+                            },
+                          ];
+                          d.log.push({
+                            t: nowIso,
+                            m: `Registration rejected for ${target.name}: ${why}`,
+                            actor: 'Administrator',
+                            cat: 'Resident',
+                          });
+                        });
+                        notify('Registration rejected and logged.', 'info');
+                      }}
+                    >
+                      Reject
+                    </Button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </Modal>
+
+      {/* Annual Academic Year Advancement Modal */}
+      <Modal
+        open={yearAdvanceOpen}
+        onClose={() => setYearAdvanceOpen(false)}
+        title="Annual academic year advancement"
+        subtitle="Update active student years ahead of a new academic year (Year 1 → Year 5 Honours)."
+        maxWidth="max-w-lg"
+      >
+        <div className="space-y-3">
+          {advanceCandidates.length === 0 ? (
+            <p className="text-xs text-[var(--ui-muted)] py-4 text-center">
+              No Year 1–Year 4 active students eligible for advancement. You can edit any individual student&apos;s academic year in their Profile tab.
+            </p>
+          ) : (
+            <div className="divide-y divide-[var(--ui-border)] max-h-[50vh] overflow-y-auto">
+              {advanceCandidates.map((c) => (
+                <label
+                  key={c.resident.id}
+                  className="py-2.5 flex items-center justify-between gap-3 text-xs cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(yearAdvanceSelection[c.resident.id])}
+                      onChange={(e) =>
+                        setYearAdvanceSelection({
+                          ...yearAdvanceSelection,
+                          [c.resident.id]: e.target.checked,
+                        })
+                      }
+                      className="rounded border-[var(--ui-border-strong)]"
+                    />
+                    <div>
+                      <div className="font-semibold text-[var(--ui-heading)]">
+                        {c.resident.name}
+                      </div>
+                      <div className="text-[var(--ui-muted)] font-mono">
+                        {c.resident.un}
+                      </div>
                     </div>
                   </div>
-                  <StatusLabel tone="green">Verified</StatusLabel>
-                </div>
-                <div className="flex gap-2">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => {
-                      setRegsOpen(false);
-                      setEditingResident(null);
-                      setAdmitPrefill({
-                        rid: r.id,
-                        name: r.name,
-                        phone: r.wa,
-                        email: r.email,
-                        cat: r.cat,
-                        pref: r.pref,
-                        extra: {
-                          dob: r.dob,
-                          address: r.address,
-                          inst: r.inst,
-                          prog: r.prog,
-                          lvl: r.lvl,
-                          stg: r.stg,
-                          reg: r.reg,
-                          idt: r.idt,
-                          idn: r.idn,
-                          idimg: r.idimg,
-                          idStatus: r.idimg ? 'Pending' : undefined,
-                          sn: r.sn,
-                          srel: r.srel,
-                          sp1: r.sp1,
-                          fund: r.fund,
-                          nn: r.nn,
-                          nrel: r.nrel,
-                          np1: r.np1,
-                          consent: r.consent,
-                        },
-                      });
-                      setResidentFormOpen(true);
-                    }}
-                  >
-                    Admit & assign room
-                  </Button>
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    onClick={() => {
-                      updateState((d) => {
-                        const target = d.regs.find((x) => x.id === r.id);
-                        if (target) target.st = 'Rejected';
-                      });
-                      notify('Registration rejected.', 'info');
-                    }}
-                  >
-                    Reject
-                  </Button>
-                </div>
-              </div>
-            ))
+                  <span className="font-medium text-[var(--ui-accent)]">
+                    Year {c.fromYear} → {stageFromAcademicYear(c.toYear)}
+                  </span>
+                </label>
+              ))}
+            </div>
           )}
+          <div className="flex justify-end gap-2 pt-2 border-t border-[var(--ui-border)]">
+            <Button variant="secondary" onClick={() => setYearAdvanceOpen(false)}>
+              Cancel
+            </Button>
+            {advanceCandidates.length > 0 && (
+              <Button variant="primary" onClick={handleConfirmYearAdvance}>
+                Advance selected students
+              </Button>
+            )}
+          </div>
         </div>
       </Modal>
 

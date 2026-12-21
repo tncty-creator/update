@@ -123,10 +123,37 @@ export const STUDY_STAGES = [
   'Year 1',
   'Year 2',
   'Year 3',
-  'Year 4 and above',
+  'Year 4',
+  'Year 5 (Honours)',
   'Research/Thesis Stage',
   'Other',
 ];
+
+export const parseAcademicYearFromStage = (
+  stg?: string
+): 1 | 2 | 3 | 4 | 5 | undefined => {
+  if (!stg) return undefined;
+  const s = stg.trim().toLowerCase();
+  if (s.startsWith('year 1')) return 1;
+  if (s.startsWith('year 2')) return 2;
+  if (s.startsWith('year 3')) return 3;
+  if (s.startsWith('year 4')) return 4;
+  if (s.startsWith('year 5') || s.includes('honours')) return 5;
+  return undefined;
+};
+
+export const stageFromAcademicYear = (year: 1 | 2 | 3 | 4 | 5): string =>
+  year === 5 ? 'Year 5 (Honours)' : `Year ${year}`;
+
+export const getPreferredFirstName = (resident: {
+  preferredName?: string;
+  name: string;
+}): string => {
+  const pref = (resident.preferredName || '').trim();
+  if (pref) return pref;
+  const first = (resident.name || '').trim().split(/\s+/)[0];
+  return first || 'Resident';
+};
 
 export const FUNDING_SOURCES = [
   'Self-sponsored',
@@ -199,6 +226,18 @@ export const genTempPassword = (): string => {
     for (let i = 0; i < buf.length; i++) buf[i] = Math.floor(Math.random() * 256);
   }
   return [...buf].map((x, i) => (i < 8 ? chars[x % chars.length] : String(x % 10))).join('');
+};
+
+export const genActivationCode = (): string => {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const buf = new Uint8Array(8);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(buf);
+  } else {
+    for (let i = 0; i < buf.length; i++) buf[i] = Math.floor(Math.random() * 256);
+  }
+  const raw = [...buf].map((x) => chars[x % chars.length]).join('');
+  return `ACT-${raw.slice(0, 4)}-${raw.slice(4, 8)}`;
 };
 
 export const genOtp = (): string => {

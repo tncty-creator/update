@@ -108,7 +108,21 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     setCfgTerms(state.cfg.terms);
     setCfgInstructions(state.cfg.paymentInstructions || '');
     setCfgFooter(state.cfg.receiptFooter || '');
-  }, [state.cfg]);
+  }, [
+    state.cfg.name,
+    state.cfg.slogan,
+    state.cfg.location,
+    state.cfg.cur,
+    state.cfg.cc,
+    state.cfg.sem,
+    state.cfg.start,
+    state.cfg.end,
+    state.cfg.lead,
+    state.cfg.form,
+    state.cfg.terms,
+    state.cfg.paymentInstructions,
+    state.cfg.receiptFooter,
+  ]);
 
   const paymentMethods = state.cfg.paymentMethods || [];
   const expenseCategories = state.cfg.expenseCategories || [];

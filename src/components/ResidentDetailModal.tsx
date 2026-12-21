@@ -17,16 +17,27 @@ import {
   PLAN_LABELS,
   addDays,
   fmtMoney,
+  genActivationCode,
   genTempPassword,
   hashPw,
+  parseAcademicYearFromStage,
+  stageFromAcademicYear,
   today,
+  uid,
   waLink,
 } from '../lib/constants';
-import { getResidentFinancials, getSchedule } from '../lib/ledger';
+import {
+  getResidentFinancials,
+  getRoomOccupancyCount,
+  getSchedule,
+  postJournal,
+  residentStayRange,
+} from '../lib/ledger';
 import type {
   HostelState,
   Payment,
   PaymentPurpose,
+  RentalPlan,
   Resident,
   SyncOutcome,
 } from '../types';
@@ -46,6 +57,7 @@ interface ResidentDetailModalProps {
   onOpenReceipt: (payment: Payment) => void;
   onReversePayment: (payment: Payment) => void;
   onIssuedPassword: (resident: Resident, tempPw: string) => void;
+  onIssuedActivation?: (resident: Resident, activationCode: string) => void;
 }
 
 export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
@@ -62,12 +74,48 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
   onOpenReceipt,
   onReversePayment,
   onIssuedPassword,
+  onIssuedActivation,
 }) => {
   const [subTab, setSubTab] = useState<'summary' | 'payments' | 'damages' | 'profile'>('summary');
   const [idReason, setIdReason] = useState('');
   const [suspendReason, setSuspendReason] = useState('');
   const [showSuspendBox, setShowSuspendBox] = useState(false);
   const [issuingPw, setIssuingPw] = useState(false);
+  const [prefNameDraft, setPrefNameDraft] = useState('');
+  const [yearDraft, setYearDraft] = useState('');
+  const [reactivateOpen, setReactivateOpen] = useState(false);
+  const [reactRoomId, setReactRoomId] = useState('');
+  const [reactPlan, setReactPlan] = useState<RentalPlan>('monthly');
+  const [reactRate, setReactRate] = useState('');
+  const [reactSince, setReactSince] = useState(today());
+  const [reactAccess, setReactAccess] = useState<'keep' | 'activation_link' | 'temp_password'>('keep');
+  const [reactErr, setReactErr] = useState('');
+
+  React.useEffect(() => {
+    if (!resident || !open) return;
+    setPrefNameDraft(resident.preferredName || '');
+    const yr = resident.academicYear ?? parseAcademicYearFromStage(resident.stg);
+    setYearDraft(yr ? String(yr) : '');
+    setReactivateOpen(false);
+    setReactErr('');
+    const firstRoom = state.rooms.find(
+      (r) => getRoomOccupancyCount(state, r.id, state.cfg.start, state.cfg.end, resident.id) < r.cap
+    );
+    const chosenRoom =
+      state.rooms.find((r) => r.id === resident.room) || firstRoom;
+    setReactRoomId(chosenRoom?.id || '');
+    const p = resident.plan === 'strict' ? 'strict' : 'monthly';
+    setReactPlan(p);
+    const rate =
+      p === 'strict'
+        ? state.cfg.rM
+        : chosenRoom && chosenRoom.cap > 1
+          ? state.cfg.rD
+          : state.cfg.rS;
+    setReactRate(rate > 0 ? String(rate) : '');
+    setReactSince(today());
+    setReactAccess('keep');
+  }, [resident, open, state]);
 
   if (!resident) return null;
 
@@ -195,7 +243,210 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
     }
   };
 
-  const reminderMsg = `Hello ${resident.name}, a friendly reminder from ${state.cfg.name}: ${fmtMoney(
+  const issueNewActivationLink = async () => {
+    if (issuingPw) return;
+    setIssuingPw(true);
+    try {
+      const code = genActivationCode();
+      let updated: Resident | null = null;
+      const mutator = (d: HostelState) => {
+        const target = d.students.find((x) => x.id === resident.id);
+        if (target) {
+          target.activated = false;
+          target.actTokenHash = hashPw(code);
+          target.actExp = addDays(today(), 7);
+          target.pin = '';
+          target.must = false;
+          d.log.push({
+            t: new Date().toISOString(),
+            m: `New 7-day activation link/code issued for ${target.name}`,
+            actor: 'Administrator',
+            cat: 'Security',
+          });
+          updated = target;
+        }
+      };
+
+      const outcome = updateStateAndSync
+        ? await updateStateAndSync(mutator)
+        : {
+            localOk: updateState(mutator),
+            cloudStatus: 'local_only' as const,
+            message: 'Saved locally.',
+          };
+
+      if (outcome.localOk && updated) {
+        notify(
+          outcome.cloudStatus === 'synced'
+            ? 'Activation code saved and synced to cloud.'
+            : outcome.message,
+          outcome.cloudStatus === 'synced' ? 'success' : 'info'
+        );
+        onIssuedActivation?.(updated, code);
+      }
+    } finally {
+      setIssuingPw(false);
+    }
+  };
+
+  const handleSaveAcademicProfile = () => {
+    const parsedYear =
+      ['1', '2', '3', '4', '5'].includes(yearDraft)
+        ? (Number(yearDraft) as 1 | 2 | 3 | 4 | 5)
+        : undefined;
+    const ok = updateState((d) => {
+      const target = d.students.find((x) => x.id === resident.id);
+      if (!target) return;
+      target.preferredName = prefNameDraft.trim() || undefined;
+      if (target.cat !== 'Non-student resident') {
+        target.academicYear = parsedYear;
+        if (parsedYear) {
+          target.stg = stageFromAcademicYear(parsedYear);
+          target.academicYearUpdatedAt = today();
+        }
+      }
+      d.log.push({
+        t: new Date().toISOString(),
+        m: `Updated profile/year for ${target.name}${parsedYear ? ` (Year ${parsedYear})` : ''}`,
+        actor: 'Administrator',
+        cat: 'Resident',
+      });
+    });
+    if (ok) notify('Preferred name and academic year updated.', 'success');
+  };
+
+  const handleReactivateResident = (e: React.FormEvent) => {
+    e.preventDefault();
+    setReactErr('');
+    const chosenRoom = state.rooms.find((r) => r.id === reactRoomId);
+    if (!chosenRoom) {
+      setReactErr('Choose an available room.');
+      return;
+    }
+    const stayRange = residentStayRange(state, { plan: reactPlan, since: reactSince });
+    const occupied = getRoomOccupancyCount(
+      state,
+      chosenRoom.id,
+      stayRange.start,
+      stayRange.end,
+      resident.id
+    );
+    if (occupied >= chosenRoom.cap) {
+      setReactErr(`${chosenRoom.name} is at full capacity (${occupied}/${chosenRoom.cap}) for those dates.`);
+      return;
+    }
+    const finalRate = Number(reactRate);
+    if (!(finalRate > 0)) {
+      setReactErr('Enter a valid rental rate greater than 0.');
+      return;
+    }
+
+    const actCode = reactAccess === 'activation_link' ? genActivationCode() : undefined;
+    const tempPw = reactAccess === 'temp_password' ? genTempPassword() : undefined;
+    let updated: Resident | null = null;
+
+    const ok = updateState((d) => {
+      const target = d.students.find((x) => x.id === resident.id);
+      if (!target) return;
+
+      const hist = [...(target.stayHistory || [])];
+      const alreadyHasCurrent = hist.some(
+        (h) => h.startDate === target.since && h.roomId === target.room
+      );
+      if (!alreadyHasCurrent && target.room) {
+        const oldRoomName = d.rooms.find((r) => r.id === target.room)?.name || target.room;
+        hist.push({
+          id: uid(),
+          semId: Math.max(1, d.cfg.sid - 1),
+          semName: 'Previous stay',
+          roomId: target.room,
+          roomName: oldRoomName,
+          plan: target.plan,
+          rentalRate: target.rentalRate,
+          startDate: target.since,
+          endDate: target.departureDate || target.leave || today(),
+          departureDate: target.departureDate || target.leave || today(),
+          clearanceStatus:
+            target.clearanceStatus ||
+            (fin.outstandingBalance > 0.5 || fin.damageOutstanding > 0.5
+              ? 'Outstanding Balance'
+              : 'Cleared'),
+        });
+      }
+      hist.push({
+        id: uid(),
+        semId: d.cfg.sid,
+        semName: d.cfg.sem,
+        roomId: chosenRoom.id,
+        roomName: chosenRoom.name,
+        plan: reactPlan,
+        rentalRate: finalRate,
+        startDate: reactSince || today(),
+        clearanceStatus: 'Active',
+      });
+
+      target.stayHistory = hist;
+      target.former = false;
+      target.leaving = false;
+      target.suspended = false;
+      delete target.suspendReason;
+      delete target.departureDate;
+      delete target.clearanceStatus;
+      delete target.notice;
+      delete target.leave;
+      delete target.ren;
+      target.room = chosenRoom.id;
+      target.plan = reactPlan;
+      target.rentalRate = finalRate;
+      target.since = reactSince || today();
+
+      if (actCode) {
+        target.activated = false;
+        target.actTokenHash = hashPw(actCode);
+        target.actExp = addDays(today(), 7);
+        target.pin = '';
+        target.must = false;
+      } else if (tempPw) {
+        target.activated = true;
+        target.pin = hashPw(tempPw);
+        target.must = true;
+        target.tmpExp = addDays(today(), 7);
+      }
+
+      // Post ONLY the new semester/opening month rental charge (never duplicating old balances!)
+      postJournal(d, {
+        date: reactSince || today(),
+        description:
+          reactPlan === 'strict'
+            ? `Opening month rental (returning) · ${target.name}`
+            : `Returning semester rental · ${target.name} (${d.cfg.sem})`,
+        sourceType: 'rental_charge',
+        sourceId: target.id,
+        postedBy: 'Administrator',
+        lines: [
+          { accountCode: '1100', debit: finalRate, credit: 0, residentId: target.id },
+          { accountCode: '4000', debit: 0, credit: finalRate, residentId: target.id },
+        ],
+      });
+
+      d.log.push({
+        t: new Date().toISOString(),
+        m: `Returning resident reactivated: ${target.name} (${target.un}) · ${chosenRoom.name} · ${fmtMoney(finalRate, d.cfg.cur)}`,
+        actor: 'Administrator',
+        cat: 'Resident',
+      });
+      updated = target;
+    });
+
+    if (ok && updated) {
+      setReactivateOpen(false);
+      notify(`${resident.name} reactivated cleanly with full history preserved.`, 'success');
+      if (actCode) onIssuedActivation?.(updated, actCode);
+      else if (tempPw) onIssuedPassword(updated, tempPw);
+    }
+  };
+
+  const reminderMsg = `Hello ${resident.preferredName || resident.name}, a friendly reminder from ${state.cfg.name}: ${fmtMoney(
     fin.overdueAmount,
     cur
   )} is currently overdue for ${state.cfg.sem} (total rental balance ${fmtMoney(
@@ -229,11 +480,19 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
             >
               {fin.status}
             </StatusLabel>
+            {resident.activated === false && (
+              <StatusLabel tone="amber">Pending activation</StatusLabel>
+            )}
             {resident.suspended && <StatusLabel tone="red">Access suspended</StatusLabel>}
             {resident.terms?.v === state.cfg.termsV ? (
               <StatusLabel tone="teal">Terms v{state.cfg.termsV} accepted</StatusLabel>
             ) : (
               <StatusLabel tone="amber">Terms pending</StatusLabel>
+            )}
+            {resident.clearanceStatus && (
+              <StatusLabel tone={resident.clearanceStatus === 'Cleared' ? 'green' : 'amber'}>
+                {resident.clearanceStatus}
+              </StatusLabel>
             )}
             {resident.notice && (
               <span className="text-xs text-[var(--ui-muted)]">
@@ -241,7 +500,119 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
               </span>
             )}
           </div>
+          {(resident.former || resident.leaving) && !reactivateOpen && (
+            <Button variant="primary" size="sm" onClick={() => setReactivateOpen(true)}>
+              Reactivate returning resident
+            </Button>
+          )}
         </div>
+
+        {reactivateOpen && (
+          <form
+            onSubmit={handleReactivateResident}
+            className="rounded-xl border border-[var(--ui-accent)] bg-[var(--ui-accent-soft)]/40 p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-semibold text-[var(--ui-heading)]">
+                  Reactivate permanent account ({resident.un})
+                </h4>
+                <p className="text-xs text-[var(--ui-muted)]">
+                  Preserves all historical payments, receipts, damages &amp; balance. Posts only the new semester/month rental agreement.
+                </p>
+              </div>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setReactivateOpen(false)}>
+                Cancel
+              </Button>
+            </div>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <Field label="Room allocation *">
+                <select
+                  value={reactRoomId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setReactRoomId(id);
+                    const rm = state.rooms.find((r) => r.id === id);
+                    if (rm && reactPlan !== 'strict') {
+                      setReactRate(String(rm.cap > 1 ? state.cfg.rD : state.cfg.rS));
+                    }
+                  }}
+                  className={inputCls}
+                >
+                  <option value="">Choose room</option>
+                  {state.rooms.map((r) => {
+                    const occ = getRoomOccupancyCount(state, r.id, state.cfg.start, state.cfg.end, resident.id);
+                    return (
+                      <option key={r.id} value={r.id}>
+                        {r.name} ({r.type} · {occ}/{r.cap} occupied)
+                      </option>
+                    );
+                  })}
+                </select>
+              </Field>
+              <Field label="Rental plan *">
+                <select
+                  value={reactPlan}
+                  onChange={(e) => {
+                    const p = e.target.value as RentalPlan;
+                    setReactPlan(p);
+                    const rm = state.rooms.find((r) => r.id === reactRoomId);
+                    if (p === 'strict') setReactRate(String(state.cfg.rM || ''));
+                    else if (rm && p !== 'special') setReactRate(String(rm.cap > 1 ? state.cfg.rD : state.cfg.rS));
+                  }}
+                  className={inputCls}
+                >
+                  {(Object.entries(PLAN_LABELS) as Array<[RentalPlan, string]>).map(([k, lbl]) => (
+                    <option key={k} value={k}>
+                      {lbl}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label={reactPlan === 'strict' ? `Monthly rate (${cur}) *` : `Semester rental (${cur}) *`}>
+                <input
+                  type="number"
+                  min="1"
+                  step="any"
+                  value={reactRate}
+                  onChange={(e) => setReactRate(e.target.value)}
+                  className={inputCls}
+                />
+              </Field>
+              <Field label="Return / start date">
+                <input
+                  type="date"
+                  value={reactSince}
+                  onChange={(e) => setReactSince(e.target.value)}
+                  className={inputCls}
+                />
+              </Field>
+            </div>
+            <Field label="Sign-in access on return">
+              <select
+                value={reactAccess}
+                onChange={(e) =>
+                  setReactAccess(e.target.value as 'keep' | 'activation_link' | 'temp_password')
+                }
+                className={inputCls}
+              >
+                <option value="keep">Keep existing password &amp; Google link</option>
+                <option value="activation_link">Issue fresh 7-day activation link &amp; code</option>
+                <option value="temp_password">Issue fresh 7-day temporary password</option>
+              </select>
+            </Field>
+            {reactErr && (
+              <div className="rounded-lg border border-[#E7C8C6] dark:border-[#6E3532] bg-[#FAE9E8] dark:bg-[#3B1E1D] px-3 py-2 text-xs text-[#A23B36] dark:text-[#F49B96]">
+                {reactErr}
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button type="submit" variant="primary" size="sm">
+                Confirm return &amp; post new rental
+              </Button>
+            </div>
+          </form>
+        )}
 
         {/* Authoritative Balance Grid — NEVER confusing payment with negative debt! */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -548,23 +919,38 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
           <div className="space-y-4 text-xs">
             <div className="grid sm:grid-cols-2 gap-4">
               <div className="rounded-lg border border-[var(--ui-border)] p-3.5 space-y-1.5">
-                <div className="font-semibold text-[var(--ui-heading)]">Personal & academic</div>
+                <div className="font-semibold text-[var(--ui-heading)]">Personal &amp; academic</div>
                 <div>Category: {resident.cat || 'Student'}</div>
+                <div>Preferred name: {resident.preferredName || resident.name.split(' ')[0]}</div>
                 <div>Phone: {resident.phone || '-'}</div>
                 <div>Email: {resident.email || '-'}</div>
+                <div>
+                  Account status:{' '}
+                  <b>
+                    {resident.suspended
+                      ? 'Suspended'
+                      : resident.former
+                        ? `Former (${resident.clearanceStatus || 'Left'})`
+                        : resident.activated === false
+                          ? 'Pending activation'
+                          : 'Active'}
+                  </b>
+                  {resident.departureDate ? ` · Departed ${resident.departureDate}` : ''}
+                </div>
                 {resident.cat !== 'Non-student resident' && (
                   <>
                     <div>Institution: {resident.inst || '-'}</div>
                     <div>Programme: {resident.prog || '-'}</div>
                     <div>
                       Level / Stage: {resident.lvl || '-'} · {resident.stg || '-'}
+                      {resident.academicYear ? ` (Year ${resident.academicYear})` : ''}
                     </div>
                     <div>Reg no.: {resident.reg || '-'}</div>
                   </>
                 )}
               </div>
               <div className="rounded-lg border border-[var(--ui-border)] p-3.5 space-y-1.5">
-                <div className="font-semibold text-[var(--ui-heading)]">Sponsor & next of kin</div>
+                <div className="font-semibold text-[var(--ui-heading)]">Sponsor &amp; next of kin</div>
                 <div>
                   Sponsor: {resident.sn || '-'} ({resident.srel || '-'})
                 </div>
@@ -576,6 +962,75 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
                 </div>
                 <div>NOK phone: {resident.np1 || '-'}</div>
               </div>
+            </div>
+
+            <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-subtle)] p-3.5 space-y-2.5">
+              <div className="font-semibold text-[var(--ui-heading)]">
+                Quick update: Preferred greeting name &amp; academic year
+              </div>
+              <div className="grid sm:grid-cols-3 gap-2 items-end">
+                <Field label="Preferred first name">
+                  <input
+                    value={prefNameDraft}
+                    onChange={(e) => setPrefNameDraft(e.target.value)}
+                    placeholder="First name / nickname"
+                    className={inputCls}
+                  />
+                </Field>
+                {resident.cat !== 'Non-student resident' ? (
+                  <Field label="Current academic year">
+                    <select
+                      value={yearDraft}
+                      onChange={(e) => setYearDraft(e.target.value)}
+                      className={inputCls}
+                    >
+                      <option value="1">Year 1 (Fresher)</option>
+                      <option value="2">Year 2 (Contie)</option>
+                      <option value="3">Year 3 (Associate)</option>
+                      <option value="4">Year 4 (Ambuye Finale &amp; Galanta)</option>
+                      <option value="5">Year 5 (Honours)</option>
+                      <option value="">Research / Other stage</option>
+                    </select>
+                  </Field>
+                ) : (
+                  <div />
+                )}
+                <Button variant="secondary" size="sm" onClick={handleSaveAcademicProfile}>
+                  Save name / year
+                </Button>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-[var(--ui-border)] p-3.5 space-y-2">
+              <div className="font-semibold text-[var(--ui-heading)]">
+                Accommodation stay history ({(resident.stayHistory || []).length})
+              </div>
+              {!resident.stayHistory || resident.stayHistory.length === 0 ? (
+                <p className="text-[var(--ui-muted)]">
+                  Current stay: {room ? room.name : resident.room} · {PLAN_LABELS[resident.plan]} · since {resident.since}
+                </p>
+              ) : (
+                <div className="divide-y divide-[var(--ui-divider)]">
+                  {resident.stayHistory.map((h, idx) => (
+                    <div key={h.id || `${h.startDate}-${idx}`} className="py-2 flex flex-wrap justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-[var(--ui-heading)]">{h.semName}</span>{' '}
+                        · {h.roomName} · {PLAN_LABELS[h.plan]}
+                        <div className="text-[11px] text-[var(--ui-muted)]">
+                          Started {h.startDate}
+                          {h.departureDate || h.endDate ? ` · Left ${h.departureDate || h.endDate}` : ' · Current / latest'}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="font-mono font-semibold">{fmtMoney(h.rentalRate, cur)}</div>
+                        {h.clearanceStatus && (
+                          <div className="text-[11px] text-[var(--ui-muted)]">{h.clearanceStatus}</div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="rounded-lg border border-[var(--ui-border)] p-3.5 space-y-3">
@@ -681,6 +1136,17 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
                 <Edit3 className="w-3.5 h-3.5" />
                 Edit details
               </Button>
+              {onIssuedActivation && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={issuingPw}
+                  onClick={issueNewActivationLink}
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  {resident.activated === false ? 'Reissue activation link' : 'New activation link'}
+                </Button>
+              )}
               <Button
                 variant="secondary"
                 size="sm"

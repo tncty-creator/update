@@ -13,6 +13,9 @@ import {
   Cloud,
   RefreshCw,
   Palette,
+  ClipboardCheck,
+  CalendarDays,
+  Bell,
 } from 'lucide-react';
 import {
   ID_TYPES,
@@ -21,6 +24,7 @@ import {
   addMonths,
   dayDiff,
   fmtMoney,
+  getPreferredFirstName,
   hashPw,
   isPwStrong,
   monthLabel,
@@ -28,10 +32,7 @@ import {
   uid,
 } from '../lib/constants';
 import { getNextDue, getResidentFinancials } from '../lib/ledger';
-import {
-  clearPendingResidentLocalEdit,
-  recordPendingResidentLocalEdit,
-} from '../lib/session';
+import { clearPendingResidentLocalEdit } from '../lib/session';
 import type {
   HostelState,
   InterfaceThemePrefs,
@@ -41,6 +42,16 @@ import type {
   SyncOutcome,
 } from '../types';
 import { CustomizationPanel } from './CustomizationPanel';
+import { GreetingBanner } from './GreetingsView';
+import { ResidentInventoryView } from './ResidentInventoryView';
+import { PlannerView } from './PlannerView';
+import { NotificationBellButton, NotificationsPanel } from './NotificationsCenter';
+import {
+  deliverBrowserNotification,
+  generateRoleNotifications,
+  loadNotificationPrefs,
+  registerCurrentDevice,
+} from '../lib/notifications';
 import { ReceiptModal } from './ReceiptModal';
 import { CloudStatusBadge, PWAInstallButton, type CloudSyncState } from './PWAControls';
 import {
@@ -59,6 +70,9 @@ type ResTab =
   | 'home'
   | 'payments'
   | 'damages'
+  | 'inventory'
+  | 'planner'
+  | 'notifications'
   | 'receipts'
   | 'profile'
   | 'customize'
@@ -109,6 +123,7 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
   const [payMethod, setPayMethod] = useState<PaymentMethod>('Airtel Money');
   const [payRef, setPayRef] = useState('');
   const [payPeriod, setPayPeriod] = useState(monthLabel(today().slice(0, 7)));
+  const [payMonth, setPayMonth] = useState(today().slice(0, 7));
   const [payError, setPayError] = useState('');
   const [receiptPayment, setReceiptPayment] = useState<Payment | null>(null);
 
@@ -141,6 +156,10 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
   const [idImg, setIdImg] = useState('');
 
   const cur = state.cfg.cur;
+  const prefsScopeKey = `res_${residentId}`;
+  const [notifPrefs, setNotifPrefs] = useState(() =>
+    registerCurrentDevice(prefsScopeKey, loadNotificationPrefs(prefsScopeKey))
+  );
 
   const runSyncedMutation = async (
     fn: (draft: HostelState) => void
@@ -155,6 +174,57 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
       message: ok ? 'Saved locally.' : 'Could not save changes.',
     };
   };
+
+  const myNotifications = useMemo(
+    () =>
+      (state.notifications || []).filter(
+        (n) =>
+          n.recipientRole === 'resident' &&
+          (!n.sid || n.sid === residentId)
+      ),
+    [state.notifications, residentId]
+  );
+  const unreadNotifCount = useMemo(
+    () => myNotifications.filter((n) => !n.read).length,
+    [myNotifications]
+  );
+
+  const triggerResidentNotificationCheck = () => {
+    if (!resident || !notifPrefs.inAppEnabled) return;
+    const generated = generateRoleNotifications(state, {
+      role: 'resident',
+      resident,
+      ownerUid: resident.ownerUid,
+      ownerEmail: cloudEmail || resident.email,
+      prefs: notifPrefs,
+    });
+    if (generated.length > 0) {
+      updateState((d) => {
+        const keys = new Set((d.notifications || []).map((n) => n.dedupeKey));
+        const toAdd = generated.filter((g) => !keys.has(g.dedupeKey));
+        if (toAdd.length > 0) {
+          d.notifications = [...(d.notifications || []), ...toAdd];
+        }
+      });
+      if (notifPrefs.browserNotificationsEnabled) {
+        generated.slice(0, 2).forEach((n) => deliverBrowserNotification(n.title, n.body));
+      }
+    }
+  };
+
+  useEffect(() => {
+    triggerResidentNotificationCheck();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    resident?.id,
+    state.pays.length,
+    state.pend.length,
+    state.dmg.length,
+    state.hostelEvents?.length,
+    state.plannerItems?.length,
+    state.inventoryInspections?.length,
+    state.maintenanceTasks?.length,
+  ]);
 
   const fin = useMemo(
     () => (resident ? getResidentFinancials(state, resident) : null),
@@ -216,12 +286,13 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
     );
     setPayMethod('Airtel Money');
     setPayRef('');
+    const targetYm =
+      purpose === 'advance' ? addMonths(today(), 1).slice(0, 7) : today().slice(0, 7);
+    setPayMonth(targetYm);
     setPayPeriod(
       purpose === 'damage'
         ? 'Damage charge payment'
-        : purpose === 'advance'
-          ? monthLabel(addMonths(today(), 1).slice(0, 7))
-          : monthLabel(today().slice(0, 7))
+        : monthLabel(targetYm)
     );
     setPayModal(purpose);
   };
@@ -259,7 +330,10 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
           method: payMethod,
           ref,
           note: `${payMethod} · ${ref}`,
-          periodLabel: payPeriod.trim() || state.cfg.sem,
+          periodLabel:
+            resident.plan === 'strict' && (payModal === 'rent' || payModal === 'advance')
+              ? monthLabel(payMonth)
+              : payPeriod.trim() || state.cfg.sem,
           by: 'resident',
           status: 'Pending',
           submittedAt: new Date().toISOString(),
@@ -595,6 +669,17 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
       label: fin.damageOutstanding > 0 ? 'Damages (!)' : 'Damages',
       icon: <AlertTriangle className="w-4 h-4" />,
     },
+    {
+      id: 'inventory',
+      label: 'Inventory & Repairs',
+      icon: <ClipboardCheck className="w-4 h-4" />,
+    },
+    { id: 'planner', label: 'My Planner', icon: <CalendarDays className="w-4 h-4" /> },
+    {
+      id: 'notifications',
+      label: unreadNotifCount > 0 ? `Notifications (${unreadNotifCount})` : 'Notifications',
+      icon: <Bell className="w-4 h-4" />,
+    },
     { id: 'receipts', label: 'Receipts', icon: <ReceiptText className="w-4 h-4" /> },
     { id: 'profile', label: 'Profile', icon: <User className="w-4 h-4" /> },
     { id: 'customize', label: 'Customize', icon: <Palette className="w-4 h-4" /> },
@@ -689,7 +774,7 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
             </button>
             <div className="min-w-0">
               <div className="font-display font-semibold text-sm sm:text-base text-[var(--ui-heading)] truncate">
-                Hello, {resident.name.split(' ')[0]}
+                Hello, {getPreferredFirstName(resident)}
               </div>
               <div className="text-xs text-[var(--ui-muted)] truncate">
                 {resident.un} · {room ? room.name : 'Room pending'} · {state.cfg.sem}
@@ -707,6 +792,10 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                 onOpenConflicts={onOpenConflicts}
               />
             </div>
+            <NotificationBellButton
+              unreadCount={unreadNotifCount}
+              onClick={() => setTab('notifications')}
+            />
             <Button variant="secondary" size="sm" onClick={() => openSubmitPay('rent')}>
               <Plus className="w-3.5 h-3.5" />
               Submit payment
@@ -718,6 +807,7 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
           {/* HOME */}
           {tab === 'home' && (
             <div className="space-y-5 animate-view-in">
+              <GreetingBanner state={state} role="student" resident={resident} />
               {fin.damageOutstanding > 0 && (
                 <div className="rounded-xl border border-[#E7C8C6] dark:border-[#6E3532] bg-[#FAE9E8] dark:bg-[#3B1E1D] p-4 flex flex-wrap items-center justify-between gap-3">
                   <div>
@@ -1092,9 +1182,10 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
               <div className="grid md:grid-cols-2 gap-4">
                 <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-5 space-y-2 text-xs">
                   <h3 className="font-semibold text-sm text-[var(--ui-heading)]">
-                    Personal & academic
+                    Personal &amp; academic
                   </h3>
-                  <div>Name: <b>{resident.name}</b></div>
+                  <div>Full name: <b>{resident.name}</b></div>
+                  <div>Preferred greeting name: {getPreferredFirstName(resident)}</div>
                   <div>Username: <span className="font-mono">{resident.un}</span></div>
                   <div>Category: {resident.cat || 'Student'}</div>
                   <div>Phone: {resident.phone || '—'}</div>
@@ -1103,7 +1194,10 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                     <>
                       <div>Institution: {resident.inst || '—'}</div>
                       <div>Programme: {resident.prog || '—'}</div>
-                      <div>Level: {resident.lvl || '—'} · {resident.stg || '—'}</div>
+                      <div>
+                        Level / Year: {resident.lvl || '—'} · {resident.stg || '—'}
+                        {resident.academicYear ? ` (Year ${resident.academicYear})` : ''}
+                      </div>
                     </>
                   )}
                   <div className="pt-2">
@@ -1151,7 +1245,106 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                   </div>
                 </div>
               </div>
+
+              <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-5 space-y-2 text-xs">
+                <h3 className="font-semibold text-sm text-[var(--ui-heading)]">
+                  Accommodation stay history
+                </h3>
+                {!resident.stayHistory || resident.stayHistory.length === 0 ? (
+                  <p className="text-[var(--ui-muted)]">
+                    Current stay: {room ? room.name : resident.room} · {PLAN_LABELS[resident.plan]} · since {resident.since}
+                  </p>
+                ) : (
+                  <div className="divide-y divide-[var(--ui-border)]">
+                    {resident.stayHistory.map((h, i) => (
+                      <div key={h.id || `${h.startDate}-${i}`} className="py-2 flex flex-wrap justify-between gap-2">
+                        <div>
+                          <span className="font-semibold text-[var(--ui-heading)]">{h.semName}</span>{' '}
+                          · {h.roomName} · {PLAN_LABELS[h.plan]}
+                          <div className="text-[var(--ui-muted)]">
+                            Started {h.startDate}{h.departureDate || h.endDate ? ` · Left ${h.departureDate || h.endDate}` : ' · Current'}
+                          </div>
+                        </div>
+                        <div className="font-mono font-semibold text-[var(--ui-heading)]">
+                          {fmtMoney(h.rentalRate, cur)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
+          )}
+
+          {/* INVENTORY & MAINTENANCE */}
+          {tab === 'inventory' && (
+            <ResidentInventoryView
+              state={state}
+              resident={resident}
+              runSyncedMutation={runSyncedMutation}
+              notify={notify}
+            />
+          )}
+
+          {/* MY PLANNER (STRICTLY PRIVATE TO RESIDENT) */}
+          {tab === 'planner' && (
+            <PlannerView
+              state={state}
+              resident={resident}
+              ownerUid={resident.ownerUid || ''}
+              ownerEmail={cloudEmail || resident.email}
+              runSyncedMutation={runSyncedMutation}
+              notify={notify}
+            />
+          )}
+
+          {/* NOTIFICATIONS */}
+          {tab === 'notifications' && (
+            <NotificationsPanel
+              role="resident"
+              notifications={myNotifications}
+              prefs={notifPrefs}
+              prefsScopeKey={prefsScopeKey}
+              onUpdatePrefs={setNotifPrefs}
+              onMarkRead={(id) => {
+                void runSyncedMutation((d) => {
+                  const target = (d.notifications || []).find((x) => x.id === id);
+                  if (target) target.read = true;
+                });
+              }}
+              onMarkAllRead={() => {
+                void runSyncedMutation((d) => {
+                  (d.notifications || []).forEach((x) => {
+                    if (x.recipientRole === 'resident' && (!x.sid || x.sid === residentId)) {
+                      x.read = true;
+                    }
+                  });
+                });
+              }}
+              onDeleteNotification={(id) => {
+                void runSyncedMutation((d) => {
+                  d.notifications = (d.notifications || []).filter((x) => x.id !== id);
+                });
+              }}
+              onClearRead={() => {
+                void runSyncedMutation((d) => {
+                  d.notifications = (d.notifications || []).filter(
+                    (x) =>
+                      !(
+                        x.recipientRole === 'resident' &&
+                        (!x.sid || x.sid === residentId) &&
+                        x.read
+                      )
+                  );
+                });
+              }}
+              onNavigateTab={(targetTab) => setTab(targetTab as ResTab)}
+              onRefreshNotifications={() => {
+                triggerResidentNotificationCheck();
+                notify('Checked for new alerts.', 'info');
+              }}
+              notify={notify}
+            />
           )}
 
           {/* CUSTOMIZE */}
@@ -1178,7 +1371,6 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                       clearPendingResidentLocalEdit(resident.id);
                       notify('Profile photo & theme saved to cloud.', 'success');
                     } else {
-                      recordPendingResidentLocalEdit(resident.id, { photo, theme });
                       notify(outcome.message, 'info');
                     }
                   }
@@ -1217,14 +1409,30 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                 </Button>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 lg:hidden">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 lg:hidden">
                 <Button
                   variant="secondary"
                   size="sm"
                   onClick={() => setTab('profile')}
                 >
                   <User className="w-3.5 h-3.5" />
-                  Profile & ID
+                  Profile
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setTab('planner')}
+                >
+                  <CalendarDays className="w-3.5 h-3.5" />
+                  My Planner
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setTab('inventory')}
+                >
+                  <ClipboardCheck className="w-3.5 h-3.5" />
+                  Inventory
                 </Button>
                 <Button
                   variant="secondary"
@@ -1512,13 +1720,33 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
               className={inputCls}
             />
           </Field>
-          <Field label="Rental period covered">
-            <input
-              value={payPeriod}
-              onChange={(e) => setPayPeriod(e.target.value)}
-              className={inputCls}
-            />
-          </Field>
+          {resident.plan === 'strict' && (payModal === 'rent' || payModal === 'advance') ? (
+            <Field label="Rental month covered (Strictly monthly) *">
+              <div className="space-y-1">
+                <input
+                  type="month"
+                  value={payMonth}
+                  onChange={(e) => {
+                    setPayMonth(e.target.value);
+                    if (e.target.value) setPayPeriod(monthLabel(e.target.value));
+                  }}
+                  className={inputCls}
+                  required
+                />
+                <div className="text-[11px] text-[var(--ui-muted)]">
+                  Recorded period: <b>{payMonth ? monthLabel(payMonth) : 'Select month'}</b>
+                </div>
+              </div>
+            </Field>
+          ) : (
+            <Field label="Rental period covered">
+              <input
+                value={payPeriod}
+                onChange={(e) => setPayPeriod(e.target.value)}
+                className={inputCls}
+              />
+            </Field>
+          )}
           {payError && (
             <div className="rounded-lg bg-[#FAE9E8] dark:bg-[#3B1E1D] text-[#A23B36] dark:text-[#F49B96] text-xs px-3 py-2">
               {payError}

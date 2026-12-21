@@ -7,6 +7,7 @@ import {
   uid,
 } from './constants';
 import { postJournal } from './ledger';
+import { buildDefaultRoomTemplate } from './inventory';
 import type { HostelState, Room } from '../types';
 
 export const STORAGE_KEY = 'tncty_hostel_v2';
@@ -60,6 +61,22 @@ export function seedEmptyState(): HostelState {
         { id: 'cs_1', key: 'Caretaker contact', value: 'Add caretaker phone number in Settings' },
         { id: 'cs_2', key: 'Check-in hours', value: '08:00 – 18:00' },
       ],
+      honoursNickname: 'Honours Scholars',
+      cohortNames: {
+        y1: 'Freshers',
+        y2: 'Conties',
+        y3: 'Associates',
+        y4: 'Ambuye Finale & Galantas',
+        y5: 'Honours Scholars',
+        pgDiploma: 'Postgraduate Diploma',
+        masters: "Master's Degree",
+        phd: 'Doctoral Degree (PhD)',
+      },
+      bibleTranslation: 'NIV',
+      greetingFrequency: 'every_login',
+      welcomeCampaignEnabled: true,
+      semesterWelcomeDays: 14,
+      disabledGreetingIds: [],
     },
     rateHistory: [
       {
@@ -88,6 +105,16 @@ export function seedEmptyState(): HostelState {
     rem: [],
     sems: [],
     log: [],
+    greetings: [],
+    inventoryTemplates: [buildDefaultRoomTemplate(today())],
+    inventoryInspections: [],
+    assets: [],
+    consumables: [],
+    stockMovements: [],
+    maintenanceTasks: [],
+    notifications: [],
+    hostelEvents: [],
+    plannerItems: [],
   };
 }
 
@@ -431,6 +458,19 @@ export function loadState(): HostelState {
       rem: parsed.rem || [],
       sems: parsed.sems || [],
       log: parsed.log || [],
+      greetings: parsed.greetings || [],
+      inventoryTemplates:
+        parsed.inventoryTemplates && parsed.inventoryTemplates.length > 0
+          ? parsed.inventoryTemplates
+          : base.inventoryTemplates,
+      inventoryInspections: parsed.inventoryInspections || [],
+      assets: parsed.assets || [],
+      consumables: parsed.consumables || [],
+      stockMovements: parsed.stockMovements || [],
+      maintenanceTasks: parsed.maintenanceTasks || [],
+      notifications: parsed.notifications || [],
+      hostelEvents: parsed.hostelEvents || [],
+      plannerItems: parsed.plannerItems || [],
     };
   } catch {
     return seedEmptyState();

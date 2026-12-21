@@ -19,7 +19,16 @@ export interface SyncOp {
 export type CloudBaselineMap = Record<string, Record<string, unknown>>;
 
 let memoryBaseline: CloudBaselineMap | null = null;
+let lastBaselineRaw: string | null = null;
 let memoryQueue: SyncOp[] | null = null;
+let lastQueueRaw: string | null = null;
+
+export function invalidateSyncStoreCache(): void {
+  memoryBaseline = null;
+  lastBaselineRaw = null;
+  memoryQueue = null;
+  lastQueueRaw = null;
+}
 
 export function docBaselineKey(path: string, docId: string): string {
   return `${path}/${docId}`;
@@ -96,12 +105,16 @@ export function doesRemoteMatchOp(
 }
 
 export function loadCloudBaseline(): CloudBaselineMap {
-  if (memoryBaseline) return memoryBaseline;
   try {
     const raw = localStorage.getItem(BASELINE_STORAGE_KEY);
+    if (memoryBaseline !== null && raw === lastBaselineRaw) {
+      return memoryBaseline;
+    }
+    lastBaselineRaw = raw;
     memoryBaseline = raw ? (JSON.parse(raw) as CloudBaselineMap) : {};
     return memoryBaseline;
   } catch {
+    if (memoryBaseline) return memoryBaseline;
     memoryBaseline = {};
     return memoryBaseline;
   }
@@ -110,19 +123,25 @@ export function loadCloudBaseline(): CloudBaselineMap {
 export function saveCloudBaseline(map: CloudBaselineMap): void {
   memoryBaseline = map;
   try {
-    localStorage.setItem(BASELINE_STORAGE_KEY, JSON.stringify(map));
+    const serialized = JSON.stringify(map);
+    localStorage.setItem(BASELINE_STORAGE_KEY, serialized);
+    lastBaselineRaw = serialized;
   } catch {
     // Keep memoryBaseline even if localStorage is tight
   }
 }
 
 export function loadSyncQueue(): SyncOp[] {
-  if (memoryQueue) return memoryQueue;
   try {
     const raw = localStorage.getItem(SYNC_QUEUE_STORAGE_KEY);
+    if (memoryQueue !== null && raw === lastQueueRaw) {
+      return memoryQueue;
+    }
+    lastQueueRaw = raw;
     memoryQueue = raw ? (JSON.parse(raw) as SyncOp[]) : [];
     return memoryQueue;
   } catch {
+    if (memoryQueue) return memoryQueue;
     memoryQueue = [];
     return memoryQueue;
   }
@@ -133,8 +152,11 @@ export function saveSyncQueue(ops: SyncOp[]): void {
   try {
     if (ops.length === 0) {
       localStorage.removeItem(SYNC_QUEUE_STORAGE_KEY);
+      lastQueueRaw = null;
     } else {
-      localStorage.setItem(SYNC_QUEUE_STORAGE_KEY, JSON.stringify(ops));
+      const serialized = JSON.stringify(ops);
+      localStorage.setItem(SYNC_QUEUE_STORAGE_KEY, serialized);
+      lastQueueRaw = serialized;
     }
   } catch {
     // Keep memoryQueue even if localStorage write fails
@@ -201,6 +223,10 @@ const RESIDENT_SELF_ALLOWED_KEYS = [
   'terms',
   'pin',
   'must',
+  'activated',
+  'actTokenHash',
+  'actExp',
+  'preferredName',
   'notice',
   'leave',
   'leaving',
