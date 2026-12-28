@@ -1,6 +1,12 @@
 import { addDays, fmtMoney, today, uid } from './constants';
 import { isLowStock } from './inventory';
-import { getNextDue, getResidentFinancials } from './ledger';
+import { getResidentFinancials } from './ledger';
+import { getLatePaymentStatus } from './paymentTimeframes';
+import {
+  getExpiredUnreservedResidents,
+  getReservationGraceStatus,
+  isResidentReserved,
+} from './semester';
 import type {
   AppNotification,
   HostelState,
@@ -164,14 +170,17 @@ export function generateRoleNotifications(
     dedupeKey: string,
     payload: Omit<AppNotification, 'id' | 'read' | 'createdAt' | 'dedupeKey'>
   ) => {
-    if (existingKeys.has(dedupeKey)) return;
-    existingKeys.add(dedupeKey);
+    const safeKey = dedupeKey.slice(0, 180);
+    if (existingKeys.has(safeKey)) return;
+    existingKeys.add(safeKey);
     created.push({
       ...payload,
+      title: payload.title.slice(0, 200),
+      body: payload.body.slice(0, 600),
       id: `notif_${uid()}`,
       read: false,
       createdAt: nowIso,
-      dedupeKey,
+      dedupeKey: safeKey,
     });
   };
 
@@ -271,7 +280,7 @@ export function generateRoleNotifications(
         });
     }
 
-    // 7. Upcoming departures / accommodation expiries
+    // 7. Upcoming departures & overdue resident rent alerts (timeframe-aware)
     if (prefs.rentReminders) {
       state.students
         .filter((s) => !s.former && s.leave && daysBetween(t, s.leave) >= 0 && daysBetween(t, s.leave) <= (state.cfg.lead || 3))
@@ -285,6 +294,42 @@ export function generateRoleNotifications(
             linkTab: 'residents',
           });
         });
+
+      state.students
+        .filter((s) => !s.former && !s.suspended)
+        .forEach((s) => {
+          const late = getLatePaymentStatus(state, s, t);
+          if (late.missedItems.length === 0) return;
+          const bucket = Math.floor(late.maxDaysLate / Math.max(1, late.repeatReminderDays));
+          const latestPeriod = late.missedItems[late.missedItems.length - 1].period.replace(/[^a-zA-Z0-9_-]/g, '');
+          const monthsText = late.missedMonthLabels.join(', ');
+          pushIfNew(`adm_rent_ov_${s.id}_${latestPeriod}_${bucket}`, {
+            recipientRole: 'admin',
+            sid: s.id,
+            title: `Late rent (${late.missedItems.length} overdue): ${s.name}`,
+            body: `${fmtMoney(late.totalLateAmount, cur)} overdue for ${monthsText} (${late.maxDaysLate} day(s) past grace period).`,
+            category: 'Rent Reminder',
+            linkTab: 'payments',
+          });
+        });
+    }
+
+    // 8. Holiday Mode 20-day room reservation grace expiry alert
+    if (state.cfg.semesterStatus === 'holiday') {
+      const grace = getReservationGraceStatus(state.cfg, t);
+      const expiredList = getExpiredUnreservedResidents(state, t);
+      if (expiredList.length > 0) {
+        pushIfNew(
+          `adm_hol_grace_exp_${state.cfg.sid}_${grace.activatedAt}_${expiredList.length}`,
+          {
+            recipientRole: 'admin',
+            title: `${expiredList.length} unreserved room(s) past ${grace.graceDays}-day grace`,
+            body: `Holiday reservation grace ended on ${grace.deadlineDate}. Release unreserved rooms in Rooms or Overview so spaces can be allocated to incoming residents.`,
+            category: 'Account',
+            linkTab: 'rooms',
+          }
+        );
+      }
     }
 
     return created;
@@ -299,7 +344,7 @@ export function generateRoleNotifications(
     ownerEmail: (options.ownerEmail || res.email || '').toLowerCase(),
   };
 
-  // 1. Terms / Password reminders
+  // 1. Terms / Password / Academic Year Confirmation & Holiday Grace reminders
   if (res.must) {
     pushIfNew(`res_pw_${res.id}`, {
       recipientRole: 'resident',
@@ -309,6 +354,43 @@ export function generateRoleNotifications(
       category: 'Account',
       linkTab: 'profile',
     });
+  }
+
+  if (res.yearConfirmationPending) {
+    pushIfNew(`res_yr_confirm_${res.id}_${state.cfg.sid}`, {
+      recipientRole: 'resident',
+      ...baseOwner,
+      title: 'Please confirm your academic year progression',
+      body: `Confirm whether you progressed to Year ${res.yearRolloverToYear || ((res.academicYear || 1) + 1)} or are repeating Year ${res.yearRolloverFromYear || res.academicYear || 1}. Cohort tags stay hidden until you confirm.`,
+      category: 'Account',
+      linkTab: 'home',
+    });
+  }
+
+  if (!res.former && state.cfg.semesterStatus === 'holiday') {
+    const grace = getReservationGraceStatus(state.cfg, t);
+    const targetSemId = (Number(state.cfg.sid) || 1) + 1;
+    if (!isResidentReserved(res, targetSemId)) {
+      if (grace.isExpired) {
+        pushIfNew(`res_hol_grace_exp_${res.id}_${state.cfg.sid}_${grace.deadlineDate}`, {
+          recipientRole: 'resident',
+          ...baseOwner,
+          title: 'Room reservation grace period expired',
+          body: `The ${grace.graceDays}-day holiday reservation window ended on ${grace.deadlineDate}. Contact management immediately before your room is allocated to someone else.`,
+          category: 'Account',
+          linkTab: 'payments',
+        });
+      } else if (grace.daysRemaining <= 5) {
+        pushIfNew(`res_hol_grace_warn_${res.id}_${state.cfg.sid}_${grace.deadlineDate}`, {
+          recipientRole: 'resident',
+          ...baseOwner,
+          title: `Reserve your room within ${grace.daysRemaining} day(s)`,
+          body: `Holiday ${grace.graceDays}-day reservation grace ends ${grace.deadlineDate}. Reserve your space in Payments & Reservations before your room is released.`,
+          category: 'Account',
+          linkTab: 'payments',
+        });
+      }
+    }
   }
 
   // 2. Approved payments & receipt availability
@@ -339,32 +421,64 @@ export function generateRoleNotifications(
       });
     });
 
-  // 4. Upcoming rent deadlines & overdue balance
+  // 4. Timeframe-aware upcoming deadlines, grace period notices & missed-month late reminders
   if (prefs.rentReminders && !res.former) {
     const fin = getResidentFinancials(state, res);
-    const nextDue = getNextDue(state, res);
-    if (nextDue) {
-      const daysUntil = daysBetween(t, nextDue.date);
-      if (daysUntil < 0) {
-        pushIfNew(`res_rent_ov_${res.id}_${nextDue.date}`, {
+    const late = getLatePaymentStatus(state, res, t);
+
+    if (late.missedItems.length > 0) {
+      const repeatDays = Math.max(1, late.repeatReminderDays);
+      const bucket = Math.floor(late.maxDaysLate / repeatDays);
+      const missedCount = late.missedItems.length;
+      const monthsText = late.missedMonthLabels.join(', ');
+      const oldest = late.missedItems[0];
+
+      // Repeating summary reminder until missed months are settled
+      pushIfNew(`res_rent_late_${res.id}_${missedCount}_${oldest.period}_${bucket}`, {
+        recipientRole: 'resident',
+        ...baseOwner,
+        title:
+          missedCount === 1
+            ? `Late payment reminder: ${monthsText}`
+            : `Late payment reminder: ${missedCount} missed periods`,
+        body: `${fmtMoney(late.totalLateAmount, cur)} is overdue for ${monthsText} (${late.maxDaysLate} day(s) past grace period ending ${oldest.graceEndDate}). Plan rule: ${late.timeframeSummary}. Please settle or submit payment proof.`,
+        category: 'Rent Reminder',
+        linkTab: 'payments',
+      });
+
+      // Individual alert for each newly missed month/instalment
+      late.missedItems.forEach((item) => {
+        const safePeriod = item.period.replace(/[^a-zA-Z0-9_-]/g, '');
+        pushIfNew(`res_rent_miss_${res.id}_${safePeriod}`, {
           recipientRole: 'resident',
           ...baseOwner,
-          title: `Overdue rental instalment: ${nextDue.label}`,
-          body: `${fmtMoney(nextDue.amount, cur)} due since ${nextDue.date}. Please settle or submit proof.`,
+          title: `Missed payment: ${item.monthLabel}`,
+          body: `${fmtMoney(item.amountRemaining, cur)} for ${item.label} was due on ${item.date} (grace ended ${item.graceEndDate}). Submit payment proof to clear arrears.`,
           category: 'Rent Reminder',
           linkTab: 'payments',
         });
-      } else if (daysUntil <= (state.cfg.lead || 3)) {
-        pushIfNew(`res_rent_due_${res.id}_${nextDue.date}`, {
-          recipientRole: 'resident',
-          ...baseOwner,
-          title: `Upcoming rent due: ${nextDue.label}`,
-          body: `${fmtMoney(nextDue.amount, cur)} due on ${nextDue.date}.`,
-          category: 'Rent Reminder',
-          linkTab: 'payments',
-        });
-      }
-    } else if (fin.outstandingBalance > 0) {
+      });
+    } else if (late.graceItems.length > 0) {
+      const firstGrace = late.graceItems[0];
+      pushIfNew(`res_rent_grace_${res.id}_${firstGrace.date}`, {
+        recipientRole: 'resident',
+        ...baseOwner,
+        title: `Grace period active: ${firstGrace.monthLabel}`,
+        body: `${fmtMoney(firstGrace.amountRemaining, cur)} for ${firstGrace.label} was due on ${firstGrace.date}. Please pay by ${firstGrace.graceEndDate} to avoid being marked late.`,
+        category: 'Rent Reminder',
+        linkTab: 'payments',
+      });
+    } else if (late.nextUnpaid && late.nextUnpaid.daysUntilDue >= 0 && late.nextUnpaid.daysUntilDue <= (state.cfg.lead || 3)) {
+      const nextDue = late.nextUnpaid;
+      pushIfNew(`res_rent_due_${res.id}_${nextDue.date}`, {
+        recipientRole: 'resident',
+        ...baseOwner,
+        title: `Upcoming rent due: ${nextDue.label}`,
+        body: `${fmtMoney(nextDue.amountRemaining, cur)} due on ${nextDue.date} (grace ends ${nextDue.graceEndDate}).`,
+        category: 'Rent Reminder',
+        linkTab: 'payments',
+      });
+    } else if (!late.nextUnpaid && fin.outstandingBalance > 0) {
       pushIfNew(`res_bal_${res.id}_${state.cfg.sid}`, {
         recipientRole: 'resident',
         ...baseOwner,
@@ -479,3 +593,53 @@ export function generateRoleNotifications(
 
   return created;
 }
+
+/**
+ * Builds an explicit admin-sent in-app late/due payment reminder notification
+ * for a resident, including exact missed months and plan timeframe details.
+ */
+export function buildManualLateReminderNotification(
+  state: HostelState,
+  resident: Resident,
+  todayStr?: string
+): AppNotification | null {
+  const t = todayStr || today();
+  const late = getLatePaymentStatus(state, resident, t);
+  const targetItem = late.missedItems[0] || late.graceItems[0] || late.nextUnpaid;
+  if (!targetItem) return null;
+
+  const cur = state.cfg.cur;
+  const isLate = late.missedItems.length > 0;
+  const isGrace = !isLate && late.graceItems.length > 0;
+  const monthsText = late.missedMonthLabels.join(', ');
+
+  const title = isLate
+    ? late.missedItems.length === 1
+      ? `Reminder: Late payment for ${monthsText}`
+      : `Reminder: ${late.missedItems.length} overdue payment periods`
+    : isGrace
+      ? `Reminder: ${targetItem.monthLabel} in grace period`
+      : `Payment reminder: ${targetItem.label}`;
+
+  const body = isLate
+    ? `Management reminder: ${fmtMoney(late.totalLateAmount, cur)} is overdue for ${monthsText} (${late.maxDaysLate} day(s) past grace ending ${targetItem.graceEndDate}). Please submit your payment proof in Payments.`
+    : isGrace
+      ? `Management reminder: ${fmtMoney(targetItem.amountRemaining, cur)} for ${targetItem.label} was due on ${targetItem.date}. Grace period ends ${targetItem.graceEndDate}.`
+      : `Management reminder: ${fmtMoney(targetItem.amountRemaining, cur)} for ${targetItem.label} is due on ${targetItem.date}.`;
+
+  return {
+    id: `notif_${uid()}`,
+    recipientRole: 'resident',
+    sid: resident.id,
+    ownerUid: resident.ownerUid,
+    ownerEmail: resident.email ? resident.email.toLowerCase() : undefined,
+    title: title.slice(0, 200),
+    body: body.slice(0, 600),
+    category: 'Rent Reminder',
+    linkTab: 'payments',
+    read: false,
+    createdAt: new Date().toISOString(),
+    dedupeKey: `manual_rent_${resident.id}_${t}_${uid()}`.slice(0, 180),
+  };
+}
+

@@ -20,11 +20,15 @@ import {
   formatGreetingAttribution,
   formatGreetingText,
   getBlantyreTimeInfo,
+  getCohortTagDisplayStatus,
   getMergedGreetings,
   getResidentCohortNickname,
   getSemesterCampaignStatus,
+  getSemesterPhase,
   resolveCohortNames,
   selectPersonalizedGreeting,
+  type CohortTagMode,
+  type SemesterPhase,
 } from '../lib/greetings';
 import type {
   CohortNamesConfig,
@@ -66,27 +70,39 @@ export const GreetingBanner: React.FC<{
         ? 'Afternoon (Africa/Blantyre)'
         : 'Evening (Africa/Blantyre)';
 
+  const isResident = role === 'student';
+
   return (
-    <div className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] px-4 py-3.5 shadow-[var(--ui-shadow-card)] flex items-start justify-between gap-3">
-      <div className="flex items-start gap-3 min-w-0">
-        <div className="w-9 h-9 rounded-lg bg-[var(--ui-accent-soft)] text-[var(--ui-accent)] flex items-center justify-center shrink-0 mt-0.5">
+    <div
+      className={`rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] px-4 py-3.5 shadow-[var(--ui-shadow-card)] flex justify-between gap-3 ${
+        isResident ? 'items-center' : 'items-start'
+      }`}
+    >
+      <div className={`flex gap-3 min-w-0 ${isResident ? 'items-center' : 'items-start'}`}>
+        <div
+          className={`w-9 h-9 rounded-lg bg-[var(--ui-accent-soft)] text-[var(--ui-accent)] flex items-center justify-center shrink-0 ${
+            isResident ? '' : 'mt-0.5'
+          }`}
+        >
           <Sparkles className="w-4 h-4" />
         </div>
         <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            <span className="font-semibold uppercase tracking-wider text-[var(--ui-accent)]">
-              {selected.message.category}
-            </span>
-            <span className="text-[var(--ui-subtle)]">· {periodLabel}</span>
-            {selected.yearNickname && (
-              <StatusLabel tone="teal">{selected.yearNickname}</StatusLabel>
-            )}
-            {selected.campaignActive && selected.message.isCampaign && (
-              <StatusLabel tone="green">
-                Semester Welcome · Day {selected.campaignDay}
-              </StatusLabel>
-            )}
-          </div>
+          {!isResident && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="font-semibold uppercase tracking-wider text-[var(--ui-accent)]">
+                {selected.message.category}
+              </span>
+              <span className="text-[var(--ui-subtle)]">· {periodLabel}</span>
+              {selected.yearNickname && (
+                <StatusLabel tone="teal">{selected.yearNickname}</StatusLabel>
+              )}
+              {selected.campaignActive && selected.message.isCampaign && (
+                <StatusLabel tone="green">
+                  Semester Welcome · Day {selected.campaignDay}
+                </StatusLabel>
+              )}
+            </div>
+          )}
           <p className="text-sm font-medium text-[var(--ui-heading)] leading-relaxed">
             {selected.formattedText}
           </p>
@@ -153,6 +169,11 @@ export const GreetingManagerView: React.FC<{
     String(state.cfg.semesterWelcomeDays || 14)
   );
   const [semStart, setSemStart] = useState(state.cfg.start || '');
+  const [cohortTagMode, setCohortTagMode] = useState<CohortTagMode>(
+    state.cfg.cohortTagMode === 'always' || state.cfg.cohortTagMode === 'off'
+      ? state.cfg.cohortTagMode
+      : 'auto'
+  );
 
   const [catFilter, setCatFilter] = useState<string>('All');
   const [langFilter, setLangFilter] = useState<string>('All');
@@ -161,6 +182,7 @@ export const GreetingManagerView: React.FC<{
 
   // Live Preview Controls
   const [previewCohort, setPreviewCohort] = useState<PreviewCohortOption>('y4');
+  const [previewPhase, setPreviewPhase] = useState<'live' | SemesterPhase>('live');
   const [previewName, setPreviewName] = useState('Chisomo');
   const [previewOffset, setPreviewOffset] = useState(0);
 
@@ -179,17 +201,42 @@ export const GreetingManagerView: React.FC<{
 
   const allMessages = useMemo(() => getMergedGreetings(state), [state]);
   const blantyre = useMemo(() => getBlantyreTimeInfo(), []);
-  const campaignStatus = useMemo(
+  const livePhaseInfo = useMemo(
     () =>
-      getSemesterCampaignStatus(
+      getSemesterPhase(
         {
           start: semStart || state.cfg.start,
+          end: state.cfg.end,
+          semesterStatus: state.cfg.semesterStatus,
+          holidayNotice: state.cfg.holidayNotice,
           welcomeCampaignEnabled: campaignEnabled,
           semesterWelcomeDays: Number(campaignDays) || 14,
         },
         blantyre.dateStr
       ),
-    [semStart, state.cfg.start, campaignEnabled, campaignDays, blantyre.dateStr]
+    [
+      semStart,
+      state.cfg.start,
+      state.cfg.end,
+      state.cfg.semesterStatus,
+      state.cfg.holidayNotice,
+      campaignEnabled,
+      campaignDays,
+      blantyre.dateStr,
+    ]
+  );
+  const campaignStatus = useMemo(
+    () =>
+      getSemesterCampaignStatus(
+        {
+          start: semStart || state.cfg.start,
+          semesterStatus: state.cfg.semesterStatus,
+          welcomeCampaignEnabled: campaignEnabled,
+          semesterWelcomeDays: Number(campaignDays) || 14,
+        },
+        blantyre.dateStr
+      ),
+    [semStart, state.cfg.start, state.cfg.semesterStatus, campaignEnabled, campaignDays, blantyre.dateStr]
   );
 
   const filtered = useMemo(() => {
@@ -252,20 +299,77 @@ export const GreetingManagerView: React.FC<{
     } as Resident;
   }, [previewCohort, previewName, state.cfg.start]);
 
+  const previewCfg = useMemo(() => {
+    const todayDate = new Date(`${blantyre.dateStr}T00:00:00Z`);
+    const shiftDays = (d: number) =>
+      new Date(todayDate.getTime() + d * 86400000).toISOString().slice(0, 10);
+
+    const base = {
+      ...state.cfg,
+      adminName: previewName || state.cfg.adminName || 'Administrator',
+      honoursNickname: cohorts.y5.trim() || DEFAULT_COHORT_NAMES.y5,
+      cohortNames: cohorts,
+      bibleTranslation,
+      cohortTagMode,
+    };
+
+    if (previewPhase === 'holiday') {
+      return { ...base, semesterStatus: 'holiday' as const };
+    }
+    if (previewPhase === 'opening') {
+      return {
+        ...base,
+        semesterStatus: 'active' as const,
+        welcomeCampaignEnabled: true,
+        start: blantyre.dateStr,
+        end: shiftDays(120),
+        semesterWelcomeDays: 14,
+      };
+    }
+    if (previewPhase === 'exams') {
+      return {
+        ...base,
+        semesterStatus: 'active' as const,
+        welcomeCampaignEnabled: true,
+        start: shiftDays(-100),
+        end: shiftDays(7),
+        semesterWelcomeDays: 14,
+      };
+    }
+    if (previewPhase === 'mid_semester') {
+      return {
+        ...base,
+        semesterStatus: 'active' as const,
+        welcomeCampaignEnabled: true,
+        start: shiftDays(-45),
+        end: shiftDays(60),
+        semesterWelcomeDays: 14,
+      };
+    }
+    return {
+      ...base,
+      start: semStart || state.cfg.start,
+      welcomeCampaignEnabled: campaignEnabled,
+      semesterWelcomeDays: Number(campaignDays) || 14,
+    };
+  }, [
+    state.cfg,
+    blantyre.dateStr,
+    previewName,
+    cohorts,
+    bibleTranslation,
+    cohortTagMode,
+    previewPhase,
+    semStart,
+    campaignEnabled,
+    campaignDays,
+  ]);
+
   const previewSample = useMemo(() => {
     const isAdminPreview = previewCohort === 'staff';
     return selectPersonalizedGreeting({
       state: {
-        cfg: {
-          ...state.cfg,
-          adminName: previewName || state.cfg.adminName || 'Administrator',
-          honoursNickname: cohorts.y5.trim() || DEFAULT_COHORT_NAMES.y5,
-          cohortNames: cohorts,
-          bibleTranslation,
-          welcomeCampaignEnabled: true,
-          start: blantyre.dateStr,
-          semesterWelcomeDays: 14,
-        },
+        cfg: previewCfg,
         greetings: state.greetings,
       },
       role: isAdminPreview ? 'admin' : 'student',
@@ -274,16 +378,12 @@ export const GreetingManagerView: React.FC<{
       respectFrequency: false,
       seedOffset: previewOffset,
     });
-  }, [
-    state,
-    previewCohort,
-    previewName,
-    previewDummyResident,
-    cohorts,
-    bibleTranslation,
-    blantyre.dateStr,
-    previewOffset,
-  ]);
+  }, [previewCfg, state.greetings, previewCohort, previewDummyResident, previewOffset]);
+
+  const previewTagStatus = useMemo(
+    () => getCohortTagDisplayStatus(previewCfg, blantyre.dateStr),
+    [previewCfg, blantyre.dateStr]
+  );
 
   const handleSaveSettings = (e: React.FormEvent) => {
     e.preventDefault();
@@ -306,6 +406,7 @@ export const GreetingManagerView: React.FC<{
       d.cfg.greetingFrequency = frequency;
       d.cfg.welcomeCampaignEnabled = campaignEnabled;
       d.cfg.semesterWelcomeDays = Math.max(1, Math.min(30, Number(campaignDays) || 14));
+      d.cfg.cohortTagMode = cohortTagMode;
       if (semStart && /^\d{4}-\d{2}-\d{2}$/.test(semStart)) {
         d.cfg.start = semStart;
       }
@@ -454,17 +555,27 @@ export const GreetingManagerView: React.FC<{
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold text-[var(--ui-heading)]">
-              Dynamic greetings &amp; 14-day semester welcome campaign
+              Dynamic greetings &amp; semester-smart messages
             </h3>
             <p className="text-xs text-[var(--ui-muted)]">
-              Uses Africa/Blantyre local time ({blantyre.dateStr}, currently {blantyre.period}) and each resident’s or administrator’s preferred first name.
+              {livePhaseInfo.detail} ({blantyre.dateStr}, {blantyre.period})
             </p>
           </div>
-          <StatusLabel tone={campaignStatus.active ? 'green' : 'neutral'}>
-            {campaignStatus.active
-              ? `Campaign active · Day ${campaignStatus.dayNumber} of ${campaignStatus.daysTotal}`
-              : 'Standard daily rotation'}
-          </StatusLabel>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <StatusLabel
+              tone={
+                livePhaseInfo.phase === 'holiday'
+                  ? 'amber'
+                  : livePhaseInfo.phase === 'exams'
+                    ? 'teal'
+                    : campaignStatus.active
+                      ? 'green'
+                      : 'neutral'
+              }
+            >
+              {livePhaseInfo.label}
+            </StatusLabel>
+          </div>
         </div>
 
         <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -617,20 +728,92 @@ export const GreetingManagerView: React.FC<{
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <label className="flex items-center gap-2 text-xs text-[var(--ui-ink)] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={campaignEnabled}
-              onChange={(e) => setCampaignEnabled(e.target.checked)}
-              className="rounded"
-            />
-            Activate special cohort welcome messages during the first{' '}
-            {Number(campaignDays) || 14} calendar days of the semester
-          </label>
-          <Button type="submit" variant="primary" size="sm">
-            Save campaign &amp; cohort settings
-          </Button>
+        <div className="space-y-3 pt-2 border-t border-[var(--ui-border)]">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="text-xs font-semibold text-[var(--ui-heading)]">
+                Student header cohort tags
+              </div>
+              <p className="text-[11px] text-[var(--ui-muted)]">
+                Control when tags like <strong>Hello, AMBUYE FINALE Chikondi</strong> appear in
+                the student portal top bar.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {(() => {
+                const tagStatus = getCohortTagDisplayStatus(
+                  {
+                    start: semStart || state.cfg.start,
+                    end: state.cfg.end,
+                    semesterStatus: state.cfg.semesterStatus,
+                    semesterWelcomeDays: Number(campaignDays) || 14,
+                    cohortTagMode,
+                  },
+                  blantyre.dateStr
+                );
+                return (
+                  <StatusLabel tone={tagStatus.show ? 'green' : 'neutral'}>
+                    {tagStatus.label}
+                  </StatusLabel>
+                );
+              })()}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setCohortTagMode('auto')}
+              className={`flex items-center justify-between p-2.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer ${
+                cohortTagMode === 'auto'
+                  ? 'border-[var(--ui-accent)] bg-[var(--ui-accent-soft)] text-[var(--ui-heading)] ring-1 ring-[var(--ui-accent)]'
+                  : 'border-[var(--ui-border-strong)] bg-[var(--ui-surface)] text-[var(--ui-ink)] hover:bg-[var(--ui-surface-subtle)]'
+              }`}
+            >
+              <span>⚡ Auto (1st &amp; last {Number(campaignDays) || 14} days)</span>
+              {cohortTagMode === 'auto' && <CheckCircle2 className="w-3.5 h-3.5 text-[var(--ui-accent)]" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setCohortTagMode('always')}
+              className={`flex items-center justify-between p-2.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer ${
+                cohortTagMode === 'always'
+                  ? 'border-[#226B4C] dark:border-[#7AD3A8] bg-[#ECF6F1] dark:bg-[#173528] text-[var(--ui-heading)] ring-1 ring-[#226B4C]'
+                  : 'border-[var(--ui-border-strong)] bg-[var(--ui-surface)] text-[var(--ui-ink)] hover:bg-[var(--ui-surface-subtle)]'
+              }`}
+            >
+              <span className="text-[#226B4C] dark:text-[#7AD3A8]">🟢 Always On</span>
+              {cohortTagMode === 'always' && <CheckCircle2 className="w-3.5 h-3.5 text-[#226B4C] dark:text-[#7AD3A8]" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setCohortTagMode('off')}
+              className={`flex items-center justify-between p-2.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer ${
+                cohortTagMode === 'off'
+                  ? 'border-[#B84B46] dark:border-[#F28B82] bg-[#FAE9E8] dark:bg-[#3B1E1D] text-[var(--ui-heading)] ring-1 ring-[#B84B46]'
+                  : 'border-[var(--ui-border-strong)] bg-[var(--ui-surface)] text-[var(--ui-ink)] hover:bg-[var(--ui-surface-subtle)]'
+              }`}
+            >
+              <span className="text-[#B84B46] dark:text-[#F28B82]">⚪ Off (Plain name)</span>
+              {cohortTagMode === 'off' && <CheckCircle2 className="w-3.5 h-3.5 text-[#B84B46] dark:text-[#F28B82]" />}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <label className="flex items-center gap-2 text-xs text-[var(--ui-ink)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={campaignEnabled}
+                onChange={(e) => setCampaignEnabled(e.target.checked)}
+                className="rounded"
+              />
+              Activate special cohort welcome messages during the first{' '}
+              {Number(campaignDays) || 14} calendar days of the semester
+            </label>
+            <Button type="submit" variant="primary" size="sm">
+              Save campaign &amp; cohort settings
+            </Button>
+          </div>
         </div>
       </form>
 
@@ -641,6 +824,18 @@ export const GreetingManagerView: React.FC<{
             <Eye className="w-4 h-4 text-[var(--ui-accent)]" /> Preview semester campaign &amp; greetings
           </h3>
           <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={previewPhase}
+              onChange={(e) => setPreviewPhase(e.target.value as 'live' | SemesterPhase)}
+              aria-label="Preview semester phase"
+              className="rounded-lg border border-[var(--ui-border-strong)] bg-[var(--ui-surface)] px-2.5 py-1.5 text-xs"
+            >
+              <option value="live">Live current phase ({livePhaseInfo.shortLabel})</option>
+              <option value="opening">First 14 days (Welcome campaign)</option>
+              <option value="mid_semester">Mid-semester (Daily rotation)</option>
+              <option value="exams">Last 14 days (Exam season)</option>
+              <option value="holiday">Holiday mode (Break messages)</option>
+            </select>
             <input
               value={previewName}
               onChange={(e) => setPreviewName(e.target.value)}
@@ -679,14 +874,23 @@ export const GreetingManagerView: React.FC<{
           </div>
         </div>
         {previewSample && (
-          <div className="rounded-lg bg-[var(--ui-accent-soft)] px-4 py-3 text-xs space-y-1">
-            <div className="flex items-center gap-2 font-semibold text-[var(--ui-accent)]">
-              <span>
-                {previewCohort === 'staff'
-                  ? 'Administrator / Staff'
-                  : getResidentCohortNickname(previewDummyResident, activeCfgWithDraft)}
-              </span>
-              <span>· {previewSample.message.language}</span>
+          <div className="rounded-lg bg-[var(--ui-accent-soft)] px-4 py-3 text-xs space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 font-semibold text-[var(--ui-accent)]">
+                <span>{previewSample.message.category}</span>
+                <span>· {previewSample.phaseLabel}</span>
+                <span>· {previewSample.message.language}</span>
+              </div>
+              {previewCohort !== 'staff' && (
+                <span className="text-[11px] text-[var(--ui-muted)]">
+                  Top bar:{' '}
+                  <strong className="text-[var(--ui-heading)]">
+                    {previewTagStatus.show
+                      ? `Hello, ${getResidentCohortNickname(previewDummyResident, activeCfgWithDraft)} ${previewName || 'Chisomo'}`
+                      : `Hello, ${previewName || 'Chisomo'}`}
+                  </strong>
+                </span>
+              )}
             </div>
             <div className="text-sm font-medium text-[var(--ui-heading)]">
               {previewSample.formattedText}

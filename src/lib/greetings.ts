@@ -756,7 +756,7 @@ export const BUILTIN_GREETINGS: GreetingMessage[] = [
   },
   {
     id: 'g_083',
-    text: 'GALANTAS! TENACITY welcomes you back. Keep shining!',
+    text: 'AMBUYE FINALE! TENACITY welcomes you back. Keep shining!',
     category: 'Semester Campaign',
     language: 'Multilingual',
     period: 'any',
@@ -806,7 +806,7 @@ export const BUILTIN_GREETINGS: GreetingMessage[] = [
   },
   {
     id: 'g_088',
-    text: 'GALANTA! Keep pushing towards your academic dreams.',
+    text: 'AMBUYE FINALE! Keep pushing towards your academic dreams.',
     category: 'Semester Campaign',
     language: 'Multilingual',
     period: 'any',
@@ -1106,6 +1106,86 @@ export const BUILTIN_GREETINGS: GreetingMessage[] = [
     period: 'any',
     enabled: true,
   },
+  {
+    id: 'g_hol_01',
+    text: 'Happy holidays, {{name}}! Take time to rest, recharge, and enjoy warm moments with family and friends.',
+    category: 'Holiday',
+    language: 'English',
+    period: 'any',
+    enabled: true,
+  },
+  {
+    id: 'g_hol_02',
+    text: 'Tiyeni tipume bwino, {{name}}! TENACITY wishes you a peaceful, joyful holiday break and safe travels.',
+    category: 'Holiday',
+    language: 'Chichewa',
+    period: 'any',
+    enabled: true,
+  },
+  {
+    id: 'g_hol_03',
+    text: 'Your room record remains active throughout the holiday break—rest well and reserve next semester’s space anytime.',
+    category: 'Holiday',
+    language: 'English',
+    period: 'any',
+    enabled: true,
+  },
+  {
+    id: 'g_hol_04',
+    text: 'Mwende makola pa holide, {{name}}! May your holiday season bring laughter, safety, and renewed energy.',
+    category: 'Holiday',
+    language: 'Chitumbuka',
+    period: 'any',
+    enabled: true,
+  },
+  {
+    id: 'g_hol_05',
+    text: 'Step back from lecture notes and enjoy a well-earned holiday, {{name}}. We look forward to welcoming you back refreshed.',
+    category: 'Holiday',
+    language: 'English',
+    period: 'any',
+    enabled: true,
+  },
+  {
+    id: 'g_hol_06',
+    text: 'Kwende chenene pa holide, {{name}}! Safe journeys and bright memories wherever this break takes you.',
+    category: 'Holiday',
+    language: 'Yao',
+    period: 'any',
+    enabled: true,
+  },
+  {
+    id: 'g_exm_01',
+    text: 'Final stretch, {{name}}! Revise steadily, hydrate well, and walk into every examination room with quiet confidence.',
+    category: 'Exam Encouragement',
+    language: 'English',
+    period: 'any',
+    enabled: true,
+  },
+  {
+    id: 'g_exm_02',
+    text: 'Exam season is here, {{cohort}}—protect your sleep, keep your focus sharp, and trust the work you have put in all semester.',
+    category: 'Exam Encouragement',
+    language: 'English',
+    period: 'any',
+    enabled: true,
+  },
+  {
+    id: 'g_exm_03',
+    text: 'Limbikira, {{name}}! Take your exams one paper at a time; calm preparation always outlasts last-minute panic.',
+    category: 'Exam Encouragement',
+    language: 'Chichewa',
+    period: 'any',
+    enabled: true,
+  },
+  {
+    id: 'g_exm_04',
+    text: 'Success in examinations starts with small, steady revision blocks today. Wishing every TENACITY resident clarity and excellence.',
+    category: 'Exam Encouragement',
+    language: 'English',
+    period: 'any',
+    enabled: true,
+  },
 
   // ============================================================================
   // POSTGRADUATE LEVEL-ADDRESSED SEMESTER CAMPAIGN (by PG level type)
@@ -1395,11 +1475,11 @@ export function getBlantyreTimeInfo(now = new Date()): BlantyreTimeInfo {
 }
 
 export const DEFAULT_COHORT_NAMES: Required<CohortNamesConfig> = {
-  y1: 'Freshers',
-  y2: 'Conties',
-  y3: 'Associates',
-  y4: 'Ambuye Finale & Galantas',
-  y5: 'Honours Scholars',
+  y1: 'FRESHMAN',
+  y2: 'CONTIE',
+  y3: 'ASSOCIATE',
+  y4: 'AMBUYE FINALE',
+  y5: 'GALANTA',
   pgDiploma: 'Postgraduate Diploma',
   masters: "Master's Degree",
   phd: 'Doctoral Degree (PhD)',
@@ -1459,12 +1539,115 @@ export function getResidentCohortNickname(
   return getAcademicYearNickname(year, cfg);
 }
 
+export type SemesterPhase = 'holiday' | 'opening' | 'exams' | 'mid_semester';
+
+export interface SemesterPhaseInfo {
+  phase: SemesterPhase;
+  label: string;
+  shortLabel: string;
+  detail: string;
+  campaignActive: boolean;
+  campaignDay: number;
+  daysTotal: number;
+  daysLeft: number | null;
+}
+
+/**
+ * Determines the current academic phase in Africa/Blantyre time:
+ * - 'holiday': Portal explicitly set to Holiday Mode (messages focus on holidays/break)
+ * - 'opening': First N days (default 14) of the semester (cohort welcome campaign)
+ * - 'exams': Final 14 days leading up to semester end (exam encouragement)
+ * - 'mid_semester': Active in-session period between opening and exams
+ */
+export function getSemesterPhase(
+  cfg: Pick<
+    HostelConfig,
+    'start' | 'end' | 'semesterStatus' | 'holidayNotice' | 'welcomeCampaignEnabled' | 'semesterWelcomeDays'
+  >,
+  dateStr = getBlantyreTimeInfo().dateStr
+): SemesterPhaseInfo {
+  const daysTotal = Math.max(1, Math.min(30, cfg.semesterWelcomeDays || 14));
+  const examWindowDays = 14;
+
+  if (cfg.semesterStatus === 'holiday') {
+    return {
+      phase: 'holiday',
+      label: 'Holiday Mode',
+      shortLabel: 'Holiday Break',
+      detail:
+        (cfg.holidayNotice || '').trim() ||
+        'Holiday & semester break — portal greetings focus on rest, safe travels, and holidays.',
+      campaignActive: false,
+      campaignDay: 0,
+      daysTotal,
+      daysLeft: null,
+    };
+  }
+
+  const todayMs = new Date(`${dateStr}T00:00:00Z`).getTime();
+  const startMs = cfg.start ? new Date(`${cfg.start}T00:00:00Z`).getTime() : NaN;
+  const endMs = cfg.end ? new Date(`${cfg.end}T00:00:00Z`).getTime() : NaN;
+
+  const fromStart =
+    !Number.isNaN(todayMs) && !Number.isNaN(startMs)
+      ? Math.floor((todayMs - startMs) / 86400000)
+      : -1;
+  const toEnd =
+    !Number.isNaN(todayMs) && !Number.isNaN(endMs)
+      ? Math.floor((endMs - todayMs) / 86400000)
+      : -1;
+
+  const inOpening = fromStart >= 0 && fromStart < daysTotal;
+  const inExams = toEnd >= 0 && toEnd <= examWindowDays;
+
+  // On short test semesters where both overlap, prefer exams when <= 7 days remain
+  if (inExams && (!inOpening || toEnd <= 7)) {
+    return {
+      phase: 'exams',
+      label: `Exam Season (${toEnd === 0 ? 'Final day' : `${toEnd}d to semester end`})`,
+      shortLabel: toEnd === 0 ? 'Exam Finale' : `Exam Season · ${toEnd}d left`,
+      detail: `Final ${examWindowDays} days before semester end — greetings prioritize examination focus and encouragement.`,
+      campaignActive: false,
+      campaignDay: 0,
+      daysTotal,
+      daysLeft: toEnd,
+    };
+  }
+
+  if (inOpening) {
+    const campaignActive = cfg.welcomeCampaignEnabled !== false;
+    return {
+      phase: 'opening',
+      label: `Semester Opening (Day ${fromStart + 1} of ${daysTotal})`,
+      shortLabel: `Welcome · Day ${fromStart + 1}`,
+      detail: campaignActive
+        ? `First ${daysTotal} days of semester — cohort-level welcome messages and level tags are active.`
+        : `First ${daysTotal} days of semester (welcome campaign paused by admin).`,
+      campaignActive,
+      campaignDay: fromStart + 1,
+      daysTotal,
+      daysLeft: toEnd >= 0 ? toEnd : null,
+    };
+  }
+
+  return {
+    phase: 'mid_semester',
+    label: 'Active Semester',
+    shortLabel: 'Active Semester',
+    detail: 'Mid-semester active period — greetings follow time of day and curated themes.',
+    campaignActive: false,
+    campaignDay: 0,
+    daysTotal,
+    daysLeft: toEnd >= 0 ? toEnd : null,
+  };
+}
+
 export function getSemesterCampaignStatus(
-  cfg: Pick<HostelConfig, 'start' | 'welcomeCampaignEnabled' | 'semesterWelcomeDays'>,
+  cfg: Pick<HostelConfig, 'start' | 'semesterStatus' | 'welcomeCampaignEnabled' | 'semesterWelcomeDays'>,
   dateStr = getBlantyreTimeInfo().dateStr
 ): { active: boolean; dayNumber: number; daysTotal: number } {
   const daysTotal = Math.max(1, Math.min(30, cfg.semesterWelcomeDays || 14));
-  if (cfg.welcomeCampaignEnabled === false || !cfg.start) {
+  if (cfg.semesterStatus === 'holiday' || cfg.welcomeCampaignEnabled === false || !cfg.start) {
     return { active: false, dayNumber: 0, daysTotal };
   }
   const startMs = new Date(`${cfg.start}T00:00:00Z`).getTime();
@@ -1480,12 +1663,88 @@ export function getSemesterCampaignStatus(
   };
 }
 
+export type CohortTagMode = 'auto' | 'always' | 'off';
+
+export function getCohortTagDisplayStatus(
+  cfg: Pick<HostelConfig, 'start' | 'end' | 'semesterStatus' | 'semesterWelcomeDays' | 'cohortTagMode'>,
+  dateStr = getBlantyreTimeInfo().dateStr
+): {
+  show: boolean;
+  mode: CohortTagMode;
+  reason: 'auto_opening' | 'auto_closing' | 'auto_holiday' | 'auto_mid' | 'always' | 'off';
+  daysTotal: number;
+  label: string;
+} {
+  const daysTotal = Math.max(1, Math.min(30, cfg.semesterWelcomeDays || 14));
+  const mode: CohortTagMode =
+    cfg.cohortTagMode === 'always' || cfg.cohortTagMode === 'off'
+      ? cfg.cohortTagMode
+      : 'auto';
+
+  if (mode === 'off') {
+    return { show: false, mode, reason: 'off', daysTotal, label: 'Hidden (turned off)' };
+  }
+  if (mode === 'always') {
+    return { show: true, mode, reason: 'always', daysTotal, label: 'Shown (always on)' };
+  }
+
+  if (cfg.semesterStatus === 'holiday') {
+    return {
+      show: false,
+      mode,
+      reason: 'auto_holiday',
+      daysTotal,
+      label: 'Auto · Paused during Holiday Mode',
+    };
+  }
+
+  const todayMs = new Date(`${dateStr}T00:00:00Z`).getTime();
+  if (!Number.isNaN(todayMs)) {
+    if (cfg.start) {
+      const startMs = new Date(`${cfg.start}T00:00:00Z`).getTime();
+      if (!Number.isNaN(startMs)) {
+        const fromStart = Math.floor((todayMs - startMs) / 86400000);
+        if (fromStart >= 0 && fromStart < daysTotal) {
+          return {
+            show: true,
+            mode,
+            reason: 'auto_opening',
+            daysTotal,
+            label: `Auto · Opening window (Day ${fromStart + 1} of ${daysTotal})`,
+          };
+        }
+      }
+    }
+    if (cfg.end) {
+      const endMs = new Date(`${cfg.end}T00:00:00Z`).getTime();
+      if (!Number.isNaN(endMs)) {
+        const toEnd = Math.floor((endMs - todayMs) / 86400000);
+        if (toEnd >= 0 && toEnd <= 14) {
+          return {
+            show: true,
+            mode,
+            reason: 'auto_closing',
+            daysTotal,
+            label: `Auto · Exam / Closing window (${toEnd === 0 ? 'final day' : `${toEnd}d left`})`,
+          };
+        }
+      }
+    }
+  }
+
+  return {
+    show: false,
+    mode,
+    reason: 'auto_mid',
+    daysTotal,
+    label: 'Auto · Hidden mid-semester',
+  };
+}
+
 /**
- * Prevents seasonal fixed-date holidays (Christmas, New Year, Independence Day, etc.)
- * from displaying out of season unless explicitly scheduled by Admin.
+ * Checks whether a seasonal fixed-date holiday matches the current calendar date.
  */
-function isHolidayInSeason(msg: GreetingMessage, dateStr: string): boolean {
-  if (msg.category !== 'Holiday') return true;
+function isExactCalendarHolidayMatch(msg: GreetingMessage, dateStr: string): boolean {
   if (msg.scheduledStart || msg.scheduledEnd) {
     if (msg.scheduledStart && dateStr < msg.scheduledStart) return false;
     if (msg.scheduledEnd && dateStr > msg.scheduledEnd) return false;
@@ -1497,8 +1756,33 @@ function isHolidayInSeason(msg: GreetingMessage, dateStr: string): boolean {
   if (msg.id === 'g_113') return mmdd >= '03-20' && mmdd <= '04-28'; // Easter window unless custom-scheduled
   if (msg.id === 'g_114') return mmdd >= '07-01' && mmdd <= '07-07'; // Malawi Independence Day (July 6)
   if (msg.id === 'g_115') return mmdd >= '11-14' && mmdd <= '11-19'; // International Students' Day (Nov 17)
-  // Graduation season & Happy holidays can show during active schedule or general breaks cleanly
-  return true;
+  return false;
+}
+
+/**
+ * Prevents seasonal fixed-date holidays from showing out of season and prevents general
+ * break messages from appearing during active mid-semester/exam weeks unless scheduled.
+ */
+function isHolidayInSeason(msg: GreetingMessage, dateStr: string, inHolidayMode = false): boolean {
+  if (msg.category !== 'Holiday') return true;
+  if (msg.scheduledStart || msg.scheduledEnd) {
+    if (msg.scheduledStart && dateStr < msg.scheduledStart) return false;
+    if (msg.scheduledEnd && dateStr > msg.scheduledEnd) return false;
+    return true;
+  }
+  // Fixed calendar holidays only appear in their real date window (even during holiday mode)
+  if (
+    msg.id === 'g_111' ||
+    msg.id === 'g_112' ||
+    msg.id === 'g_113' ||
+    msg.id === 'g_114' ||
+    msg.id === 'g_115'
+  ) {
+    return isExactCalendarHolidayMatch(msg, dateStr);
+  }
+  // General break / graduation / holiday messages show when portal is in Holiday Mode
+  if (inHolidayMode) return true;
+  return false;
 }
 
 /**
@@ -1593,12 +1877,21 @@ export interface SelectedGreeting {
   yearNickname: string;
   campaignActive: boolean;
   campaignDay: number;
+  phase: SemesterPhase;
+  phaseLabel: string;
+  cohortTagVisible: boolean;
 }
 
 /**
  * Selects an appropriate, non-repeating greeting tailored to Africa/Blantyre time,
- * 14-day semester welcome campaign, role privacy, and resident academic year / level.
+ * semester phase (Holiday Mode, First 14 Days, Exam Season 14 days before end, Mid-Semester),
+ * role privacy, and resident academic year / level.
  */
+export function isCohortTagBlockedForResident(resident?: Resident | null): boolean {
+  if (!resident) return false;
+  return resident.yearConfirmationPending === true;
+}
+
 export function selectPersonalizedGreeting(options: {
   state: Pick<HostelState, 'cfg' | 'greetings'>;
   role: 'admin' | 'student';
@@ -1622,7 +1915,12 @@ export function selectPersonalizedGreeting(options: {
   if (respectFrequency && freq === 'off') return null;
 
   const { dateStr, period } = getBlantyreTimeInfo(now);
-  const campaign = getSemesterCampaignStatus(state.cfg, dateStr);
+  const phaseInfo = getSemesterPhase(state.cfg, dateStr);
+  const inHolidayMode = phaseInfo.phase === 'holiday';
+  const awaitingYearConfirm = role === 'student' && isCohortTagBlockedForResident(resident);
+  const cohortTagVisible =
+    role === 'student' && !awaitingYearConfirm && getCohortTagDisplayStatus(state.cfg, dateStr).show;
+
   const isPostgrad =
     role === 'student' && Boolean(resident) && isPostgraduateLevel(resident?.lvl);
   const year =
@@ -1636,19 +1934,18 @@ export function selectPersonalizedGreeting(options: {
         ? getPreferredFirstName(resident)
         : 'Friend';
   const yearNickname =
-    role === 'student' && resident && resident.cat !== 'Non-student resident'
+    role === 'student' && !awaitingYearConfirm && resident && resident.cat !== 'Non-student resident'
       ? getResidentCohortNickname(resident, state.cfg)
       : '';
 
   const allEnabled = getMergedGreetings(state).filter((g) => {
     if (!g.enabled) return false;
-    // Strict role privacy: staff greetings only for admin; resident cohort campaigns never leak across roles
     if (role === 'student' && (g.targetGroup === 'staff' || g.category === 'Staff')) {
       return false;
     }
     if (g.scheduledStart && dateStr < g.scheduledStart) return false;
     if (g.scheduledEnd && dateStr > g.scheduledEnd) return false;
-    if (!isHolidayInSeason(g, dateStr)) return false;
+    if (!isHolidayInSeason(g, dateStr, inHolidayMode)) return false;
     return true;
   });
 
@@ -1656,17 +1953,51 @@ export function selectPersonalizedGreeting(options: {
 
   let pool: GreetingMessage[] = [];
 
-  if (role === 'admin') {
-    const staffMatches = allEnabled.filter(
-      (g) => (g.targetGroup === 'staff' || g.category === 'Staff') && (g.period === 'any' || g.period === period)
+  if (inHolidayMode) {
+    // Holiday Mode: focus squarely on Holiday & Semester Closing messages
+    const exactHoliday = allEnabled.filter(
+      (g) => g.category === 'Holiday' && isExactCalendarHolidayMatch(g, dateStr)
     );
-    const adminGeneral = allEnabled.filter(
-      (g) => !g.isCampaign && (g.period === period || g.period === 'any')
+    const holidayAndClosing = allEnabled.filter(
+      (g) => g.category === 'Holiday' || g.category === 'Semester Closing'
     );
-    pool = staffMatches.length > 0 && seedOffset % 3 !== 2 ? staffMatches : adminGeneral;
+    if (exactHoliday.length > 0 && seedOffset % 2 === 0) {
+      pool = exactHoliday;
+    } else if (holidayAndClosing.length > 0) {
+      pool = holidayAndClosing;
+    }
+  } else if (role === 'admin') {
+    if (phaseInfo.phase === 'exams') {
+      const examOrStaff = allEnabled.filter(
+        (g) =>
+          g.category === 'Exam Encouragement' ||
+          ((g.targetGroup === 'staff' || g.category === 'Staff') &&
+            (g.period === 'any' || g.period === period))
+      );
+      if (examOrStaff.length > 0) pool = examOrStaff;
+    }
+    if (pool.length === 0) {
+      const staffMatches = allEnabled.filter(
+        (g) =>
+          (g.targetGroup === 'staff' || g.category === 'Staff') &&
+          (g.period === 'any' || g.period === period)
+      );
+      const adminGeneral = allEnabled.filter(
+        (g) =>
+          !g.isCampaign &&
+          g.category !== 'Semester Closing' &&
+          (g.period === period || g.period === 'any')
+      );
+      pool = staffMatches.length > 0 && seedOffset % 3 !== 2 ? staffMatches : adminGeneral;
+    }
   } else {
-    // Student or Non-student resident
-    if (campaign.active && resident?.cat !== 'Non-student resident') {
+    // Student / Resident
+    if (
+      !awaitingYearConfirm &&
+      phaseInfo.phase === 'opening' &&
+      phaseInfo.campaignActive &&
+      resident?.cat !== 'Non-student resident'
+    ) {
       if (isPostgrad) {
         pool = allEnabled.filter((g) => g.isCampaign && g.targetGroup === 'postgraduate');
       } else if (year) {
@@ -1674,14 +2005,29 @@ export function selectPersonalizedGreeting(options: {
           (g) => g.isCampaign && g.academicYear === year && g.targetGroup !== 'postgraduate'
         );
       }
+    } else if (phaseInfo.phase === 'exams') {
+      // Final 14 days before semester end: Exam Season!
+      const examMsgs = allEnabled.filter((g) => g.category === 'Exam Encouragement');
+      const closingMsgs =
+        phaseInfo.daysLeft !== null && phaseInfo.daysLeft <= 2
+          ? allEnabled.filter((g) => g.category === 'Semester Closing')
+          : [];
+      pool = [...examMsgs, ...closingMsgs];
     }
 
     if (pool.length === 0) {
       const periodMatches = allEnabled.filter(
-        (g) => !g.isCampaign && g.period === period
+        (g) =>
+          !g.isCampaign &&
+          g.category !== 'Semester Closing' &&
+          g.category !== 'Exam Encouragement' &&
+          g.period === period
       );
       const generalMatches = allEnabled.filter(
-        (g) => !g.isCampaign && (g.period === 'any' || g.period === period)
+        (g) =>
+          !g.isCampaign &&
+          g.category !== 'Semester Closing' &&
+          (g.period === 'any' || g.period === period)
       );
       pool = periodMatches.length >= 3 && seedOffset % 2 === 0 ? periodMatches : generalMatches;
     }
@@ -1703,7 +2049,7 @@ export function selectPersonalizedGreeting(options: {
 
   const idx =
     Math.abs(
-      (now.getHours() * 31 + now.getMinutes() * 7 + dateStr.charCodeAt(dateStr.length - 1) + seedOffset)
+      now.getHours() * 31 + now.getMinutes() * 7 + dateStr.charCodeAt(dateStr.length - 1) + seedOffset
     ) % candidates.length;
   const chosen = candidates[idx];
 
@@ -1718,7 +2064,236 @@ export function selectPersonalizedGreeting(options: {
     period,
     blantyreDate: dateStr,
     yearNickname,
-    campaignActive: campaign.active,
-    campaignDay: campaign.dayNumber,
+    campaignActive: phaseInfo.campaignActive,
+    campaignDay: phaseInfo.campaignDay,
+    phase: phaseInfo.phase,
+    phaseLabel: phaseInfo.shortLabel,
+    cohortTagVisible,
   };
+}
+
+/**
+ * Pure, side-effect-free selector that returns up to `count` distinct personalized
+ * greetings, quotes, verses, or phase-aware messages for rotating inside the home slideshow.
+ */
+export function selectPersonalizedGreetingBatch(options: {
+  state: Pick<HostelState, 'cfg' | 'greetings'>;
+  role: 'admin' | 'student';
+  resident?: Resident | null;
+  count?: number;
+  now?: Date;
+  seedOffset?: number;
+}): SelectedGreeting[] {
+  const {
+    state,
+    role,
+    resident,
+    count = 3,
+    now = new Date(),
+    seedOffset = 0,
+  } = options;
+
+  const freq = state.cfg.greetingFrequency || 'every_login';
+  if (freq === 'off' || count <= 0) return [];
+
+  const { dateStr, period } = getBlantyreTimeInfo(now);
+  const phaseInfo = getSemesterPhase(state.cfg, dateStr);
+  const inHolidayMode = phaseInfo.phase === 'holiday';
+  const awaitingYearConfirm = role === 'student' && isCohortTagBlockedForResident(resident);
+  const cohortTagVisible =
+    role === 'student' && !awaitingYearConfirm && getCohortTagDisplayStatus(state.cfg, dateStr).show;
+
+  const isPostgrad =
+    role === 'student' && Boolean(resident) && isPostgraduateLevel(resident?.lvl);
+  const year =
+    role === 'student' && resident && !isPostgrad
+      ? resident.academicYear || parseAcademicYearFromStage(resident.stg)
+      : undefined;
+  const displayName =
+    role === 'admin'
+      ? (state.cfg.adminName || '').trim().split(/\s+/)[0] || 'Administrator'
+      : resident
+        ? getPreferredFirstName(resident)
+        : 'Friend';
+  const yearNickname =
+    role === 'student' && !awaitingYearConfirm && resident && resident.cat !== 'Non-student resident'
+      ? getResidentCohortNickname(resident, state.cfg)
+      : '';
+
+  const allEnabled = getMergedGreetings(state).filter((g) => {
+    if (!g.enabled) return false;
+    if (role === 'student' && (g.targetGroup === 'staff' || g.category === 'Staff')) {
+      return false;
+    }
+    if (g.scheduledStart && dateStr < g.scheduledStart) return false;
+    if (g.scheduledEnd && dateStr > g.scheduledEnd) return false;
+    if (!isHolidayInSeason(g, dateStr, inHolidayMode)) return false;
+    return true;
+  });
+
+  if (allEnabled.length === 0) return [];
+
+  let campaignPool: GreetingMessage[] = [];
+  let primaryPool: GreetingMessage[] = [];
+
+  if (inHolidayMode) {
+    // Holiday Mode: surface Holiday & Semester Closing messages first across every quote slot
+    const exactHoliday = allEnabled.filter(
+      (g) => g.category === 'Holiday' && isExactCalendarHolidayMatch(g, dateStr)
+    );
+    const holidayGeneral = allEnabled.filter(
+      (g) => g.category === 'Holiday' || g.category === 'Semester Closing'
+    );
+    primaryPool = [...exactHoliday, ...holidayGeneral];
+  } else if (phaseInfo.phase === 'exams') {
+    // 14 days before semester end: Exam Season messages lead
+    const examMsgs = allEnabled.filter((g) => g.category === 'Exam Encouragement');
+    const closingMsgs =
+      phaseInfo.daysLeft !== null && phaseInfo.daysLeft <= 2
+        ? allEnabled.filter((g) => g.category === 'Semester Closing')
+        : [];
+    const supportVerses = allEnabled.filter(
+      (g) => g.category === 'Bible Verse' || g.category === 'Quotation'
+    );
+    if (role === 'admin') {
+      const staffMsgs = allEnabled.filter(
+        (g) => g.targetGroup === 'staff' || g.category === 'Staff'
+      );
+      primaryPool = [...examMsgs, ...staffMsgs, ...supportVerses];
+    } else {
+      primaryPool =
+        examMsgs.length >= count
+          ? [...examMsgs, ...closingMsgs]
+          : [...examMsgs, ...closingMsgs, ...supportVerses];
+    }
+  } else if (role === 'admin') {
+    const staffMatches = allEnabled.filter(
+      (g) =>
+        (g.targetGroup === 'staff' || g.category === 'Staff') &&
+        (g.period === 'any' || g.period === period)
+    );
+    const generalMatches = allEnabled.filter(
+      (g) =>
+        !g.isCampaign &&
+        g.category !== 'Semester Closing' &&
+        (g.period === period || g.period === 'any')
+    );
+    primaryPool = [...staffMatches, ...generalMatches];
+  } else {
+    if (
+      !awaitingYearConfirm &&
+      phaseInfo.phase === 'opening' &&
+      phaseInfo.campaignActive &&
+      resident?.cat !== 'Non-student resident'
+    ) {
+      if (isPostgrad) {
+        campaignPool = allEnabled.filter((g) => g.isCampaign && g.targetGroup === 'postgraduate');
+      } else if (year) {
+        campaignPool = allEnabled.filter(
+          (g) => g.isCampaign && g.academicYear === year && g.targetGroup !== 'postgraduate'
+        );
+      }
+    }
+    const openingBoost =
+      phaseInfo.phase === 'opening'
+        ? allEnabled.filter((g) => g.category === 'Welcome' || g.category === 'Semester Opening')
+        : [];
+    const periodMatches = allEnabled.filter(
+      (g) =>
+        !g.isCampaign &&
+        g.category !== 'Semester Closing' &&
+        g.category !== 'Exam Encouragement' &&
+        g.period === period
+    );
+    const generalMatches = allEnabled.filter(
+      (g) =>
+        !g.isCampaign &&
+        g.category !== 'Semester Closing' &&
+        (g.period === 'any' || g.period === period)
+    );
+    primaryPool = [...openingBoost, ...periodMatches, ...generalMatches];
+  }
+
+  const uniqueById = (arr: GreetingMessage[]) => {
+    const seen = new Set<string>();
+    const out: GreetingMessage[] = [];
+    for (const item of arr) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        out.push(item);
+      }
+    }
+    return out;
+  };
+
+  const uniqueCampaign = uniqueById(campaignPool);
+  const uniquePrimary = uniqueById(primaryPool.length > 0 ? primaryPool : allEnabled);
+  const fallbackPool = uniqueById(allEnabled.filter((g) => !g.isCampaign));
+  const rotationPool = uniquePrimary.length > 0 ? uniquePrimary : fallbackPool;
+
+  const baseSeed = Math.abs(
+    now.getHours() * 31 +
+      now.getDate() * 17 +
+      dateStr.charCodeAt(dateStr.length - 1) +
+      seedOffset * 7
+  );
+
+  const picked: GreetingMessage[] = [];
+  const usedIds = new Set<string>();
+  const usedCategories = new Set<GreetingCategory>();
+
+  const pushMsg = (msg?: GreetingMessage) => {
+    if (!msg || usedIds.has(msg.id)) return;
+    picked.push(msg);
+    usedIds.add(msg.id);
+    usedCategories.add(msg.category);
+  };
+
+  // Lead with 1 active cohort welcome message during First 14 Days
+  if (uniqueCampaign.length > 0) {
+    pushMsg(uniqueCampaign[(baseSeed + seedOffset) % uniqueCampaign.length]);
+  }
+
+  // Prefer variety across languages/categories when in general/opening mode,
+  // or rotate cleanly across all matching messages when in holiday/exam focus mode.
+  const relaxCategoryUniqueness = inHolidayMode || phaseInfo.phase === 'exams';
+
+  let attempts = 0;
+  while (picked.length < count && attempts < Math.max(rotationPool.length * 2, 12)) {
+    const idx = (baseSeed + attempts * 5 + seedOffset * 3) % rotationPool.length;
+    const candidate = rotationPool[idx];
+    if (
+      candidate &&
+      !usedIds.has(candidate.id) &&
+      (relaxCategoryUniqueness || !usedCategories.has(candidate.category))
+    ) {
+      pushMsg(candidate);
+    }
+    attempts++;
+  }
+
+  let fill = 0;
+  while (picked.length < count && fill < Math.max(rotationPool.length, allEnabled.length)) {
+    const candidate = rotationPool[(baseSeed + fill + seedOffset) % rotationPool.length];
+    if (candidate && !usedIds.has(candidate.id)) {
+      pushMsg(candidate);
+    } else if (allEnabled[fill] && !usedIds.has(allEnabled[fill].id)) {
+      pushMsg(allEnabled[fill]);
+    }
+    fill++;
+  }
+
+  return picked.map((msg) => ({
+    message: msg,
+    formattedText: formatGreetingText(msg, displayName, state.cfg, yearNickname),
+    formattedAttribution: formatGreetingAttribution(msg, state.cfg),
+    period,
+    blantyreDate: dateStr,
+    yearNickname,
+    campaignActive: phaseInfo.campaignActive,
+    campaignDay: phaseInfo.campaignDay,
+    phase: phaseInfo.phase,
+    phaseLabel: phaseInfo.shortLabel,
+    cohortTagVisible,
+  }));
 }

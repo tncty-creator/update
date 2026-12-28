@@ -29,10 +29,10 @@ import {
 import {
   getResidentFinancials,
   getRoomOccupancyCount,
-  getSchedule,
   postJournal,
   residentStayRange,
 } from '../lib/ledger';
+import { getLatePaymentStatus } from '../lib/paymentTimeframes';
 import type {
   HostelState,
   Payment,
@@ -122,7 +122,7 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
   const cur = state.cfg.cur;
   const fin = getResidentFinancials(state, resident);
   const room = state.rooms.find((r) => r.id === resident.room);
-  const schedule = getSchedule(state, resident);
+  const lateStatus = getLatePaymentStatus(state, resident);
   const payments = state.pays
     .filter((p) => p.sid === resident.id)
     .sort((a, b) => b.date.localeCompare(a.date));
@@ -744,72 +744,70 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
 
         {subTab === 'summary' && (
           <div className="space-y-3">
+            <div className="text-[11px] text-[var(--ui-muted)] rounded-lg bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)] px-3 py-2">
+              Plan timeframe: <strong className="text-[var(--ui-heading)]">{lateStatus.timeframeSummary}</strong>
+            </div>
             {fin.isDefaulter && (
               <div className="rounded-lg border border-[#E7C8C6] dark:border-[#6E3532] bg-[#FAE9E8] dark:bg-[#3B1E1D] px-3.5 py-2.5 text-xs text-[#A23B36] dark:text-[#F49B96] font-medium">
                 Overdue now: {fmtMoney(fin.overdueAmount, cur)}. (Total remaining rental
                 balance is {fmtMoney(fin.outstandingBalance, cur)}.)
               </div>
             )}
-            <div className="rounded-lg border border-[var(--ui-border)] overflow-hidden">
+            <div className="rounded-lg border border-[var(--ui-border)] overflow-x-auto">
               <table className="w-full text-xs">
                 <thead className="bg-[var(--ui-surface-subtle)] text-[var(--ui-muted)]">
                   <tr>
-                    <th className="text-left px-3 py-2 font-medium">Due date</th>
+                    <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Due date</th>
+                    <th className="text-left px-3 py-2 font-medium whitespace-nowrap">Grace ends</th>
                     <th className="text-left px-3 py-2 font-medium">Instalment / month</th>
-                    <th className="text-right px-3 py-2 font-medium">Amount</th>
-                    <th className="text-right px-3 py-2 font-medium">Status</th>
+                    <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Amount</th>
+                    <th className="text-right px-3 py-2 font-medium whitespace-nowrap">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--ui-divider)]">
-                  {schedule.length === 0 ? (
+                  {lateStatus.items.length === 0 ? (
                     <tr>
-                      <td colSpan={4} className="px-3 py-4 text-center text-[var(--ui-subtle)]">
+                      <td colSpan={5} className="px-3 py-4 text-center text-[var(--ui-subtle)]">
                         No scheduled rental charges.
                       </td>
                     </tr>
                   ) : (
-                    schedule.reduce<{ rows: React.ReactNode[]; cum: number }>(
-                      (acc, item) => {
-                        const prevCum = acc.cum;
-                        acc.cum += item.amount;
-                        const covered = fin.totalReceived >= acc.cum - 0.5;
-                        const partial =
-                          !covered && fin.totalReceived > prevCum + 0.5;
-                        const overdue = !covered && item.date < today();
-                        acc.rows.push(
-                          <tr key={`${item.date}-${item.label}`}>
-                            <td className="px-3 py-2 tabular-nums">{item.date}</td>
-                            <td className="px-3 py-2">{item.label}</td>
-                            <td className="px-3 py-2 text-right font-mono tabular-nums">
-                              {fmtMoney(item.amount, cur)}
-                            </td>
-                            <td className="px-3 py-2 text-right">
-                              <StatusLabel
-                                tone={
-                                  covered
-                                    ? 'green'
-                                    : overdue
-                                      ? 'red'
-                                      : partial
-                                        ? 'amber'
-                                        : 'neutral'
-                                }
-                              >
-                                {covered
-                                  ? 'Covered'
-                                  : overdue
-                                    ? 'Overdue'
-                                    : partial
-                                      ? 'Part paid'
-                                      : 'Upcoming'}
-                              </StatusLabel>
-                            </td>
-                          </tr>
-                        );
-                        return acc;
-                      },
-                      { rows: [], cum: 0 }
-                    ).rows
+                    lateStatus.items.map((item) => (
+                      <tr key={`${item.period}-${item.date}-${item.label}`}>
+                        <td className="px-3 py-2 tabular-nums whitespace-nowrap">{item.date}</td>
+                        <td className="px-3 py-2 tabular-nums whitespace-nowrap text-[var(--ui-muted)]">
+                          {item.graceEndDate}
+                        </td>
+                        <td className="px-3 py-2">{item.label}</td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                          {fmtMoney(item.amount, cur)}
+                          {item.partial && (
+                            <div className="text-[10px] text-[var(--ui-muted)]">
+                              Rem: {fmtMoney(item.amountRemaining, cur)}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                          <StatusLabel
+                            tone={
+                              item.status === 'Paid'
+                                ? 'green'
+                                : item.status === 'Late'
+                                  ? 'red'
+                                  : item.status === 'Grace period' ||
+                                      item.status === 'Due soon' ||
+                                      item.status === 'Part paid'
+                                    ? 'amber'
+                                    : 'neutral'
+                            }
+                          >
+                            {item.status === 'Late'
+                              ? `Late ${item.daysPastGrace}d`
+                              : item.status}
+                          </StatusLabel>
+                        </td>
+                      </tr>
+                    ))
                   )}
                 </tbody>
               </table>
@@ -848,9 +846,11 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
                         ? 'Damage payment'
                         : p.type === 'advance'
                           ? 'Advance rental'
-                          : p.type === 'refund'
-                            ? 'Refund'
-                            : 'Rental payment'}{' '}
+                          : p.type === 'reservation'
+                            ? 'Reservation fee (non-refundable)'
+                            : p.type === 'refund'
+                              ? 'Refund'
+                              : 'Rental payment'}{' '}
                       · {p.periodLabel} · {p.ref}
                     </div>
                     {p.rev && (
@@ -984,11 +984,11 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
                       onChange={(e) => setYearDraft(e.target.value)}
                       className={inputCls}
                     >
-                      <option value="1">Year 1 (Fresher)</option>
-                      <option value="2">Year 2 (Contie)</option>
-                      <option value="3">Year 3 (Associate)</option>
-                      <option value="4">Year 4 (Ambuye Finale &amp; Galanta)</option>
-                      <option value="5">Year 5 (Honours)</option>
+                      <option value="1">Year 1 (FRESHMAN)</option>
+                      <option value="2">Year 2 (CONTIE)</option>
+                      <option value="3">Year 3 (ASSOCIATE)</option>
+                      <option value="4">Year 4 (AMBUYE FINALE)</option>
+                      <option value="5">Year 5 (GALANTA)</option>
                       <option value="">Research / Other stage</option>
                     </select>
                   </Field>

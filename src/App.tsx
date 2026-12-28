@@ -7,6 +7,7 @@ import {
 } from 'firebase/auth';
 import { AdminPortal } from './components/AdminPortal';
 import { LoginView } from './components/LoginView';
+import { NewResidentOnboardingPortal } from './components/NewResidentOnboardingPortal';
 import { OwnerVerifyGate } from './components/OwnerVerifyGate';
 import {
   OfflineIndicator,
@@ -30,18 +31,23 @@ import {
   pullCloudState,
   pullResidentByGoogleUser,
   pushFullCloudState,
+  subscribeToSlides,
+  syncSlidesBaseline,
   syncStateDiff,
   testConnection,
   type ExecuteSyncResult,
 } from './lib/firebase';
 import {
   clearPendingAdminLocalConfigEdit,
+  clearPendingAdminLocalSlidesEdit,
   clearPendingResidentLocalEdit,
   clearPersistedSession,
   loadPendingAdminLocalConfig,
+  loadPendingAdminLocalSlides,
   loadPendingResidentLocalEdits,
   loadPersistedSession,
   recordPendingAdminLocalConfigEdit,
+  recordPendingAdminLocalSlidesEdit,
   recordPendingResidentLocalEdit,
   savePersistedSession,
   SESSION_STORAGE_KEY,
@@ -113,6 +119,7 @@ export default function App() {
   conflictsRef.current = conflicts;
 
   const [conflictModalOpen, setConflictModalOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [previewTheme, setPreviewTheme] = useState<InterfaceThemePrefs | null>(null);
 
   const hasRestoredRef = useRef(false);
@@ -344,6 +351,38 @@ export default function App() {
     [applySyncResult]
   );
 
+  /**
+   * Reconciles local Admin slideshow edits made offline before connecting Google
+   * Cloud Sync so pulling cloud state never erases admin-added pictures.
+   */
+  const reconcilePendingAdminLocalSlides = useCallback(
+    async (baseState: HostelState, user: User): Promise<HostelState> => {
+      const pendingSlides = loadPendingAdminLocalSlides();
+      if (!pendingSlides) return baseState;
+
+      if (shallowJsonEq(baseState.slides || [], pendingSlides)) {
+        clearPendingAdminLocalSlidesEdit();
+        return baseState;
+      }
+
+      const draft: HostelState = JSON.parse(JSON.stringify(baseState));
+      draft.slides = pendingSlides;
+
+      const res = await syncStateDiff(baseState, draft, true, user);
+      applySyncResult(res);
+      if (res.status === 'synced' || res.status === 'queued' || res.status === 'conflict') {
+        saveState(draft);
+        lastStorageRawRef.current = localStorage.getItem(STORAGE_KEY);
+        if (res.status === 'synced' || res.status === 'queued') {
+          clearPendingAdminLocalSlidesEdit();
+        }
+        return draft;
+      }
+      return baseState;
+    },
+    [applySyncResult]
+  );
+
   const flushQueueIfNeeded = useCallback(
     async (isAdmin: boolean, user: User, notifyOnSync: boolean) => {
       if (flushingRef.current || !navigator.onLine) return;
@@ -466,7 +505,8 @@ export default function App() {
             if (result.hasCloudData) setLastCloudSync(new Date().toISOString());
           }
           if (isAdmin) {
-            const reconciled = await reconcilePendingAdminLocalConfig(latestState, user);
+            let reconciled = await reconcilePendingAdminLocalConfig(latestState, user);
+            reconciled = await reconcilePendingAdminLocalSlides(reconciled, user);
             if (reconciled !== latestState) {
               latestState = reconciled;
               stateRef.current = reconciled;
@@ -522,6 +562,7 @@ export default function App() {
         if (restored.status === 'restored') {
           setSession(restored.session);
           setPendingAdminVerify(false);
+          setOnboardingOpen(false);
           if (persisted) {
             savePersistedSession({ ...persisted, lastActivityAt: Date.now() });
           }
@@ -534,6 +575,23 @@ export default function App() {
           setSession(null);
           setPendingAdminVerify(false);
           notify(restored.reason, 'info');
+        } else if (user && user.emailVerified && !isAdmin) {
+          const uEmail = (user.email || '').toLowerCase();
+          const hasStudent = latestState.students.some(
+            (s) => (s.email || '').toLowerCase() === uEmail || s.ownerUid === user.uid
+          );
+          const hasPendingReg =
+            !hasStudent &&
+            (latestState.regs || []).some(
+              (r) =>
+                r.st !== 'Rejected' &&
+                r.st !== 'Approved' &&
+                (r.ownerUid === user.uid ||
+                  (uEmail && (r.email || '').toLowerCase() === uEmail))
+            );
+          if (hasPendingReg) {
+            setOnboardingOpen(true);
+          }
         }
       }
 
@@ -544,8 +602,31 @@ export default function App() {
     notify,
     applySyncResult,
     reconcilePendingAdminLocalConfig,
+    reconcilePendingAdminLocalSlides,
     reconcilePendingResidentLocalEdits,
   ]);
+
+  // Live real-time slideshow listener so resident & admin portals immediately reflect
+  // uploaded, reordered, or removed slideshow pictures across devices.
+  useEffect(() => {
+    if (!cloudUser || !cloudUser.emailVerified) return;
+    const unsub = subscribeToSlides((remoteSlides) => {
+      if (loadPendingAdminLocalSlides() !== null) return;
+      const hasQueuedSlides = loadSyncQueue().some((op) => op.path === 'slides');
+      if (hasQueuedSlides) return;
+
+      const cur = stateRef.current;
+      if (shallowJsonEq(cur.slides || [], remoteSlides)) return;
+
+      const next: HostelState = { ...cur, slides: remoteSlides };
+      saveState(next);
+      lastStorageRawRef.current = localStorage.getItem(STORAGE_KEY);
+      stateRef.current = next;
+      setState(next);
+      syncSlidesBaseline(remoteSlides);
+    });
+    return () => unsub();
+  }, [cloudUser]);
 
   // Cross-tab live synchronization: shares sign-in/out sessions, settings,
   // customizations, and sync queue state across all open browser tabs.
@@ -740,7 +821,8 @@ export default function App() {
       }
 
       if (isAdmin) {
-        const reconciled = await reconcilePendingAdminLocalConfig(workingState, user);
+        let reconciled = await reconcilePendingAdminLocalConfig(workingState, user);
+        reconciled = await reconcilePendingAdminLocalSlides(reconciled, user);
         if (reconciled !== workingState) {
           workingState = reconciled;
           stateRef.current = reconciled;
@@ -801,6 +883,7 @@ export default function App() {
           }
         }
         notify(`Signed in as ${matched.preferredName || matched.name} (${matched.un}).`, 'success');
+        setOnboardingOpen(false);
         const nextSess: AuthSession = {
           role: 'student',
           id: matched.id,
@@ -810,8 +893,9 @@ export default function App() {
         setSession(nextSess);
         persistActiveSession(nextSess, 'google', user);
       } else {
+        setOnboardingOpen(true);
         notify(
-          `Signed in with ${user.email}, but no resident profile matches this email yet. Ask the administrator to add your email or register locally.`,
+          `Welcome to TNCTY Hostel! Complete the 3-step check-in below using ${user.email || 'your Google account'}.`,
           'info'
         );
       }
@@ -834,6 +918,7 @@ export default function App() {
     persistActiveSession,
     applySyncResult,
     reconcilePendingAdminLocalConfig,
+    reconcilePendingAdminLocalSlides,
     reconcilePendingResidentLocalEdits,
   ]);
 
@@ -1088,6 +1173,8 @@ export default function App() {
     try {
       setSyncState('syncing');
       await pushFullCloudState(stateRef.current, cloudUser);
+      clearPendingAdminLocalConfigEdit();
+      clearPendingAdminLocalSlidesEdit();
       setPendingSyncCount(0);
       setConflicts([]);
       setLastCloudSync(new Date().toISOString());
@@ -1153,6 +1240,9 @@ export default function App() {
         if (Object.keys(cfgPatch).length > 0) {
           recordPendingAdminLocalConfigEdit(cfgPatch);
         }
+        if (!shallowJsonEq(prev.slides || [], draft.slides || [])) {
+          recordPendingAdminLocalSlidesEdit(draft.slides || []);
+        }
       }
     },
     []
@@ -1209,6 +1299,9 @@ export default function App() {
       setSyncState(navigator.onLine ? 'syncing' : 'offline');
       const res = await syncStateDiff(prev, draft, cloudIsAdmin, cloudUser);
       const outcome = applySyncResult(res);
+      if (cloudIsAdmin && res.status === 'synced' && !shallowJsonEq(prev.slides || [], draft.slides || [])) {
+        clearPendingAdminLocalSlidesEdit();
+      }
       if (res.status === 'error' && isQuotaExceededError(new Error(res.errorMessage || ''))) {
         notify('Saved locally. Cloud free-tier quota exceeded for today.', 'error');
       }
@@ -1344,6 +1437,22 @@ export default function App() {
         next.apps = applyItemToList(next.apps);
       } else if (conflict.path === 'registrations') {
         next.regs = applyItemToList(next.regs);
+      } else if (conflict.path === 'awardCategories') {
+        next.awardCategories = applyItemToList(next.awardCategories || []);
+      } else if (conflict.path === 'awardNominees') {
+        next.awardNominees = applyItemToList(next.awardNominees || []);
+      } else if (conflict.path === 'awardVotes') {
+        next.awardVotes = applyItemToList(next.awardVotes || []);
+      } else if (conflict.path === 'awardWinners') {
+        next.awardWinners = applyItemToList(next.awardWinners || []);
+      } else if (conflict.path === 'serviceReviews') {
+        next.serviceReviews = applyItemToList(next.serviceReviews || []);
+      } else if (conflict.path === 'slides') {
+        next.slides = applyItemToList(next.slides || []);
+      } else if (conflict.path === 'greetings') {
+        next.greetings = applyItemToList(next.greetings || []);
+      } else if (conflict.path === 'hostelEvents') {
+        next.hostelEvents = applyItemToList(next.hostelEvents || []);
       }
 
       if (conflict.remoteData) {
@@ -1467,10 +1576,40 @@ export default function App() {
     }
   }, [notify]);
 
+  const handleCheckOnboardingStatus = useCallback(async () => {
+    if (cloudUser) {
+      await handlePullFromCloud();
+      const email = (cloudUser.email || '').toLowerCase();
+      const matched = stateRef.current.students.find(
+        (s) => (s.email || '').toLowerCase() === email || s.ownerUid === cloudUser.uid
+      );
+      if (matched && !matched.suspended) {
+        setOnboardingOpen(false);
+        const nextSess: AuthSession = {
+          role: 'student',
+          id: matched.id,
+          verifiedFactors: 1,
+          authMethod: 'google',
+        };
+        setSession(nextSess);
+        persistActiveSession(nextSess, 'google', cloudUser);
+        notify(
+          `Welcome to TNCTY Hostel, ${matched.preferredName || matched.name}! Your account is verified and ready.`,
+          'success'
+        );
+      } else {
+        notify('Still awaiting administrator verification. Please check again shortly.', 'info');
+      }
+      return;
+    }
+    notify('Sign in with your Google account registered with TNCTY to check verification status.', 'info');
+  }, [cloudUser, handlePullFromCloud, notify, persistActiveSession]);
+
   const handleSignOut = useCallback(async () => {
     clearWorkspaceAccessToken();
     clearPersistedSession();
     setPreviewTheme(null);
+    setOnboardingOpen(false);
     setSession(null);
     setPendingAdminVerify(false);
     if (cloudUser) {
@@ -1524,6 +1663,22 @@ export default function App() {
           onCancel={handleSignOut}
           notify={notify}
         />
+      ) : !session && onboardingOpen ? (
+        <NewResidentOnboardingPortal
+          state={state}
+          cloudUid={cloudUser?.uid || null}
+          cloudEmail={cloudUser?.email || null}
+          cloudDisplayName={cloudUser?.displayName || null}
+          updateStateAndSync={updateStateAndSync}
+          onRefreshStatus={() => void handleCheckOnboardingStatus()}
+          onSignOut={() => {
+            setOnboardingOpen(false);
+            if (cloudUser) {
+              void handleSignOut();
+            }
+          }}
+          notify={notify}
+        />
       ) : !session ? (
         <LoginView
           state={state}
@@ -1534,6 +1689,7 @@ export default function App() {
           onVerifyGoogleReset={handleVerifyGooglePasswordReset}
           authReady={authReady}
           syncState={syncState}
+          onStartCheckIn={() => setOnboardingOpen(true)}
           onLoadSample={handleLoadSample}
           notify={notify}
         />

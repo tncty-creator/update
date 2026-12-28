@@ -231,11 +231,11 @@ export const SecurityCenterCard: React.FC<SecurityCenterCardProps> = ({
   };
 
   return (
-    <div className="bg-[var(--ui-surface)] border border-[var(--ui-gold)]/50 rounded-xl p-5 space-y-4">
+    <div className="bg-[var(--ui-surface)] border border-[var(--ui-secondary)]/50 rounded-xl p-5 space-y-4">
       <div className="flex items-start justify-between gap-2">
         <div>
           <h3 className="text-sm font-semibold text-[var(--ui-heading)] flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-[var(--ui-gold)]" />
+            <ShieldCheck className="w-4 h-4 text-[var(--ui-secondary)]" />
             Owner Security Center (3-Way Protection)
           </h3>
           <p className="text-xs text-[var(--ui-muted)] mt-1 leading-relaxed">
@@ -305,7 +305,7 @@ export const SecurityCenterCard: React.FC<SecurityCenterCardProps> = ({
         <div className="py-2.5 flex items-center justify-between gap-3">
           <div>
             <div className="font-semibold text-[var(--ui-heading)] flex items-center gap-1.5">
-              <KeyRound className="w-3.5 h-3.5 text-[var(--ui-gold)]" />
+              <KeyRound className="w-3.5 h-3.5 text-[var(--ui-secondary)]" />
               Factor 3 · Master Security Passphrase
             </div>
             <div className="text-[var(--ui-subtle)]">

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ClipboardCheck,
   Package,
@@ -10,12 +10,18 @@ import {
   Trash2,
   Camera,
   ShieldAlert,
+  ShieldCheck,
+  CalendarCheck2,
+  AlertTriangle,
+  LogOut,
 } from 'lucide-react';
 import { fmtMoney, today, uid } from '../lib/constants';
 import {
+  buildBlankInspectionItems,
   buildDefaultRoomTemplate,
   compareCheckInAndCheckOut,
   compressPhotoFile,
+  getTemplateForRoom,
   isLowStock,
 } from '../lib/inventory';
 import type {
@@ -24,6 +30,8 @@ import type {
   HostelAsset,
   HostelAssetStatus,
   HostelState,
+  InspectionDeclaration,
+  InspectionItemRecord,
   InventoryInspection,
   InventoryItemCondition,
   MaintenancePriority,
@@ -32,6 +40,7 @@ import type {
   RoomInventoryItem,
   RoomInventoryTemplate,
   StockMovementType,
+  SyncOutcome,
 } from '../types';
 import { Button, EmptyState, Field, Modal, StatCard, StatusLabel, inputCls } from './ui';
 
@@ -43,14 +52,66 @@ type InvSubTab =
   | 'movements'
   | 'maintenance';
 
+const STAFF_CONDITION_BTNS: Array<{
+  value: InspectionDeclaration;
+  label: string;
+  activeCls: string;
+}> = [
+  {
+    value: 'Present and satisfactory',
+    label: 'OK / Intact',
+    activeCls:
+      'border-[#226B4C] bg-[#ECF6F1] text-[#226B4C] dark:border-[#7AD3A8] dark:bg-[#173528] dark:text-[#7AD3A8]',
+  },
+  {
+    value: 'Present but damaged',
+    label: 'Damaged',
+    activeCls:
+      'border-[#C28A28] bg-[#FCF7EC] text-[#7D5E23] dark:border-[#F4C46B] dark:bg-[#3A2B12] dark:text-[#F4C46B]',
+  },
+  {
+    value: 'Missing',
+    label: 'Missing',
+    activeCls:
+      'border-[#B84B46] bg-[#FAE9E8] text-[#A23B36] dark:border-[#F49B96] dark:bg-[#3B1E1D] dark:text-[#F49B96]',
+  },
+  {
+    value: 'Not applicable',
+    label: 'N/A',
+    activeCls:
+      'border-[var(--ui-accent)] bg-[var(--ui-accent-soft)] text-[var(--ui-accent)]',
+  },
+];
+
 export const InventoryAssetsView: React.FC<{
   state: HostelState;
   updateState: (fn: (draft: HostelState) => void) => boolean;
+  updateStateAndSync?: (fn: (draft: HostelState) => void) => Promise<SyncOutcome>;
   notify: (msg: string, tone?: 'success' | 'error' | 'info') => void;
   onReferToDamage: (residentId: string, desc: string, evidence: string) => void;
-}> = ({ state, updateState, notify, onReferToDamage }) => {
+  autoOpenCheckoutResidentId?: string | null;
+  onAutoOpenCheckoutHandled?: () => void;
+}> = ({
+  state,
+  updateState,
+  updateStateAndSync,
+  notify,
+  onReferToDamage,
+  autoOpenCheckoutResidentId = null,
+  onAutoOpenCheckoutHandled,
+}) => {
   const [subTab, setSubTab] = useState<InvSubTab>('inspections');
   const cur = state.cfg.cur;
+
+  const runSynced = async (fn: (draft: HostelState) => void): Promise<SyncOutcome> => {
+    if (updateStateAndSync) return updateStateAndSync(fn);
+    const ok = updateState(fn);
+    return {
+      localOk: ok,
+      cloudStatus: ok ? 'local_only' : 'error',
+      message: ok ? 'Saved locally.' : 'Could not save changes.',
+    };
+  };
 
   const templates = useMemo(
     () =>
@@ -145,16 +206,266 @@ export const InventoryAssetsView: React.FC<{
     notify('Room-specific template created from active template.', 'success');
   };
 
-  // ---- 2. Inspection Review & Check-Out Comparison ----
-  const [inspectFilter, setInspectFilter] = useState<'all' | 'check_in' | 'check_out' | 'issues'>('all');
+  // ---- 2. Inspection Review & Staff Check-Out Inspection ----
+  const [inspectFilter, setInspectFilter] = useState<'all' | 'requests' | 'check_in' | 'check_out' | 'issues'>('all');
   const [reviewingInspectionId, setReviewingInspectionId] = useState<string | null>(null);
   const reviewingInspection = inspections.find((i) => i.id === reviewingInspectionId) || null;
   const [reviewItemNote, setReviewItemNote] = useState<Record<string, string>>({});
+
+  // Staff Checkout Inspection Modal State
+  const [conductOpen, setConductOpen] = useState(false);
+  const [conductReqId, setConductReqId] = useState<string | null>(null);
+  const [conductSid, setConductSid] = useState('');
+  const [conductItems, setConductItems] = useState<InspectionItemRecord[]>([]);
+  const [conductInspector, setConductInspector] = useState(state.cfg.adminName || 'Administrator');
+  const [conductDate, setConductDate] = useState(today());
+  const [conductOutcome, setConductOutcome] = useState<
+    'Cleared' | 'Cleared with notes' | 'Issues found' | 'Damage referred'
+  >('Cleared');
+  const [conductNote, setConductNote] = useState('');
+  const [conductResDecision, setConductResDecision] = useState<'reserved' | 'leaving' | 'pending'>('reserved');
+  const [conductSaving, setConductSaving] = useState(false);
+  const [conductError, setConductError] = useState('');
+
+  const activeResidents = useMemo(
+    () => state.students.filter((s) => !s.former),
+    [state.students]
+  );
+
+  const pendingCheckoutRequests = useMemo(
+    () =>
+      inspections
+        .filter(
+          (i) =>
+            i.type === 'check_out' &&
+            i.inspectionMode === 'checkout_request' &&
+            i.status !== 'Resolved'
+        )
+        .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)),
+    [inspections]
+  );
+
+  const findBaselineCheckIn = (sid: string, roomId?: string): InventoryInspection | undefined => {
+    const sorted = [...inspections]
+      .filter((i) => i.sid === sid && i.type === 'check_in')
+      .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
+    if (roomId) {
+      const exact = sorted.find((i) => i.roomId === roomId);
+      if (exact) return exact;
+    }
+    return sorted[0];
+  };
+
+  const buildStaffCheckoutItems = (sid: string, roomId: string): InspectionItemRecord[] => {
+    const checkIn = findBaselineCheckIn(sid, roomId);
+    const tplBlank = buildBlankInspectionItems(getTemplateForRoom(state, roomId).items);
+    if (!checkIn || checkIn.items.length === 0) return tplBlank;
+    const seen = new Set<string>();
+    const combined: InspectionItemRecord[] = [];
+    for (const inItem of checkIn.items) {
+      seen.add(inItem.itemId);
+      combined.push({
+        itemId: inItem.itemId,
+        itemName: inItem.itemName,
+        expectedQty: inItem.expectedQty,
+        expectedCondition: inItem.expectedCondition,
+        declaration: 'Unchecked',
+        comment: '',
+        discrepancyFlagged: false,
+      });
+    }
+    for (const tplItem of tplBlank) {
+      if (!seen.has(tplItem.itemId)) combined.push(tplItem);
+    }
+    return combined;
+  };
+
+  const openStaffCheckout = (sid: string, linkedReq?: InventoryInspection) => {
+    const res = state.students.find((s) => s.id === sid);
+    const roomId = res?.room || linkedReq?.roomId || 'pending_allocation';
+    setConductReqId(linkedReq?.id || null);
+    setConductSid(sid);
+    setConductItems(sid ? buildStaffCheckoutItems(sid, roomId) : []);
+    setConductInspector(state.cfg.adminName || 'Administrator');
+    setConductDate(linkedReq?.checkoutDate || res?.leave || today());
+    setConductOutcome('Cleared');
+    setConductNote('');
+    setConductError('');
+    if (linkedReq?.checkoutIntent === 'leaving_permanently' || res?.ren?.st === 'Leaving') {
+      setConductResDecision('leaving');
+    } else {
+      setConductResDecision('reserved');
+    }
+    setConductOpen(true);
+  };
+
+  useEffect(() => {
+    if (autoOpenCheckoutResidentId) {
+      setSubTab('inspections');
+      const existingReq = pendingCheckoutRequests.find(
+        (r) => r.sid === autoOpenCheckoutResidentId
+      );
+      openStaffCheckout(autoOpenCheckoutResidentId, existingReq);
+      onAutoOpenCheckoutHandled?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoOpenCheckoutResidentId]);
+
+  const conductBaselineCheckIn = useMemo(() => {
+    if (!conductSid) return undefined;
+    const res = state.students.find((s) => s.id === conductSid);
+    return findBaselineCheckIn(conductSid, res?.room);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conductSid, inspections, state.students]);
+
+  const conductCheckInMap = useMemo(() => {
+    const map = new Map<string, InspectionItemRecord>();
+    (conductBaselineCheckIn?.items || []).forEach((it) => map.set(it.itemId, it));
+    return map;
+  }, [conductBaselineCheckIn]);
+
+  const conductNewIssues = useMemo(() => {
+    return conductItems.filter((it) => {
+      if (it.declaration !== 'Present but damaged' && it.declaration !== 'Missing') return false;
+      const base = conductCheckInMap.get(it.itemId);
+      if (!base) return true;
+      return base.declaration !== 'Present but damaged' && base.declaration !== 'Missing';
+    });
+  }, [conductItems, conductCheckInMap]);
+
+  const handleSaveStaffCheckout = async (referDamageAfter: boolean) => {
+    if (conductSaving) return;
+    setConductError('');
+    if (!conductSid) {
+      setConductError('Select the resident being inspected.');
+      return;
+    }
+    const unchecked = conductItems.filter((it) => it.declaration === 'Unchecked');
+    if (unchecked.length > 0) {
+      setConductError(
+        `Inspect every room item before saving (${unchecked.length} item(s) still Unchecked).`
+      );
+      return;
+    }
+    if (!conductInspector.trim()) {
+      setConductError('Enter the administrator or staff member name completing the inspection.');
+      return;
+    }
+
+    const res = state.students.find((s) => s.id === conductSid);
+    const roomId = res?.room || 'pending_allocation';
+    const roomName = state.rooms.find((r) => r.id === roomId)?.name || roomId;
+    const nowIso = new Date().toISOString();
+    const finalOutcome = referDamageAfter ? 'Damage referred' : conductOutcome;
+
+    setConductSaving(true);
+    try {
+      const outcome = await runSynced((d) => {
+        if (!d.inventoryInspections) d.inventoryInspections = [];
+        const existingReq = conductReqId
+          ? d.inventoryInspections.find((i) => i.id === conductReqId)
+          : undefined;
+
+        if (existingReq) {
+          existingReq.inspectionMode = 'staff_inspection';
+          existingReq.roomId = roomId;
+          existingReq.semId = Math.max(1, Number(d.cfg.sid) || 1);
+          existingReq.status = 'Resolved';
+          existingReq.items = conductItems;
+          existingReq.inspectedBy = conductInspector.trim();
+          existingReq.inspectedAt = nowIso;
+          existingReq.checkoutDate = conductDate;
+          existingReq.inspectionOutcome = finalOutcome;
+          existingReq.staffNote = conductNote.trim() || undefined;
+          existingReq.reservationDecision = conductResDecision;
+        } else {
+          d.inventoryInspections.unshift({
+            id: `insp_${uid()}`,
+            type: 'check_out',
+            inspectionMode: 'staff_inspection',
+            sid: conductSid,
+            ownerUid: res?.ownerUid,
+            ownerEmail: res?.email?.toLowerCase(),
+            roomId,
+            semId: Math.max(1, Number(d.cfg.sid) || 1),
+            templateId: conductBaselineCheckIn?.templateId || getTemplateForRoom(d, roomId).templateId,
+            residentConfirmed: true,
+            submittedAt: nowIso,
+            status: 'Resolved',
+            items: conductItems,
+            checkoutIntent:
+              conductResDecision === 'leaving'
+                ? 'leaving_permanently'
+                : 'reserve_next_semester',
+            checkoutDate: conductDate,
+            inspectedBy: conductInspector.trim(),
+            inspectedAt: nowIso,
+            inspectionOutcome: finalOutcome,
+            staffNote: conductNote.trim() || undefined,
+            reservationDecision: conductResDecision,
+          });
+        }
+
+        const target = d.students.find((s) => s.id === conductSid);
+        if (target) {
+          target.leave = conductDate;
+          if (conductResDecision === 'reserved') {
+            target.ren = { st: 'Space reserved', at: today() };
+            target.leaving = false;
+          } else if (conductResDecision === 'leaving') {
+            target.ren = { st: 'Leaving', at: today() };
+            target.leaving = true;
+          }
+        }
+
+        d.log.push({
+          t: nowIso,
+          m: `Staff checkout inspection completed for ${res?.name || conductSid} (${roomName}) by ${conductInspector.trim()} — ${finalOutcome}${
+            conductResDecision === 'reserved'
+              ? ' · Space reserved for next semester'
+              : conductResDecision === 'leaving'
+                ? ' · Marked as leaving'
+                : ''
+          }`,
+          actor: conductInspector.trim(),
+          cat: 'Room',
+        });
+      });
+
+      if (!outcome.localOk) {
+        setConductError(outcome.message || 'Could not save staff checkout inspection.');
+        return;
+      }
+
+      setConductOpen(false);
+      notify(
+        outcome.cloudStatus === 'synced'
+          ? `Checkout inspection saved and synced (${finalOutcome}).`
+          : 'Checkout inspection saved locally.',
+        'success'
+      );
+
+      if (referDamageAfter && conductNewIssues.length > 0) {
+        const desc = `${roomName} — ${conductNewIssues.map((i) => `${i.itemName} (${i.declaration})`).join(', ')}`;
+        const evidence = `Staff checkout inspection by ${conductInspector.trim()} on ${conductDate}. ${conductNote.trim()}`;
+        onReferToDamage(conductSid, desc, evidence);
+      }
+    } finally {
+      setConductSaving(false);
+    }
+  };
 
   const filteredInspections = useMemo(() => {
     return [...inspections]
       .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
       .filter((insp) => {
+        if (inspectFilter === 'requests') {
+          return (
+            insp.type === 'check_out' &&
+            insp.inspectionMode === 'checkout_request' &&
+            insp.status !== 'Resolved'
+          );
+        }
         if (inspectFilter === 'check_in' && insp.type !== 'check_in') return false;
         if (inspectFilter === 'check_out' && insp.type !== 'check_out') return false;
         if (
@@ -547,15 +858,84 @@ export const InventoryAssetsView: React.FC<{
       {/* SUB-TAB 1: INSPECTIONS & CHECK-OUT COMPARISON */}
       {subTab === 'inspections' && (
         <div className="space-y-4">
-          <div className="rounded-lg border border-[#E6D5AE] dark:border-[#6E5322] bg-[#FCF7EC] dark:bg-[#3A2B12] px-4 py-2.5 text-xs text-[#7D5E23] dark:text-[#F4C46B]">
-            Inventory discrepancies <b>never automatically create financial charges</b>. To charge a resident for confirmed damage, click{' '}
-            <b>Refer to Damage Charge Approval</b> to open the official accounting workflow.
+          <div className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="text-sm font-semibold text-[var(--ui-heading)] flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[var(--ui-accent)]" />
+                Staff Checkout Inspections &amp; Next Semester Reservations
+              </div>
+              <p className="text-xs text-[var(--ui-muted)]">
+                Check-out inspections are completed by an administrator or staff member comparing directly against the resident&apos;s submitted check-in checklist. Discrepancies never auto-charge without approval.
+              </p>
+            </div>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => openStaffCheckout(activeResidents[0]?.id || '')}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Conduct Staff Checkout
+            </Button>
           </div>
+
+          {pendingCheckoutRequests.length > 0 && (
+            <div className="rounded-xl border border-[#E6D5AE] dark:border-[#6E5322] bg-[#FCF7EC] dark:bg-[#3A2B12] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-semibold text-[#7D5E23] dark:text-[#F4C46B]">
+                  Pending Checkout Requests ({pendingCheckoutRequests.length})
+                </div>
+                <span className="text-xs text-[#7D5E23]/85 dark:text-[#F4C46B]/85">
+                  Awaiting administrator / staff room inspection
+                </span>
+              </div>
+              <div className="space-y-2">
+                {pendingCheckoutRequests.map((req) => {
+                  const res = state.students.find((s) => s.id === req.sid);
+                  const rm = state.rooms.find((r) => r.id === (res?.room || req.roomId));
+                  return (
+                    <div
+                      key={req.id}
+                      className="rounded-lg bg-[var(--ui-surface)] border border-[var(--ui-border)] p-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-sm text-[var(--ui-heading)]">
+                            {res?.name || req.sid}
+                          </span>
+                          <span className="text-[var(--ui-muted)]">· {rm?.name || req.roomId}</span>
+                          <StatusLabel
+                            tone={req.checkoutIntent === 'reserve_next_semester' ? 'teal' : 'amber'}
+                          >
+                            {req.checkoutIntent === 'reserve_next_semester'
+                              ? 'Reserving next semester'
+                              : 'Leaving permanently'}
+                          </StatusLabel>
+                        </div>
+                        <div className="text-[var(--ui-muted)]">
+                          Checkout date: <b>{req.checkoutDate || req.submittedAt.slice(0, 10)}</b>
+                          {req.summaryNote ? ` · “${req.summaryNote}”` : ''}
+                        </div>
+                      </div>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => openStaffCheckout(req.sid, req)}
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        Inspect &amp; Verify
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="flex flex-wrap gap-2">
             {(
               [
                 ['all', 'All inspections'],
+                ['requests', `Checkout requests (${pendingCheckoutRequests.length})`],
                 ['check_in', 'Check-in'],
                 ['check_out', 'Check-out'],
                 ['issues', 'With discrepancies'],
@@ -579,13 +959,19 @@ export const InventoryAssetsView: React.FC<{
           {filteredInspections.length === 0 ? (
             <EmptyState
               title="No room inspections recorded yet"
-              description="Residents can submit room Check-In and Check-Out checklists from their portal after room allocation."
+              description="Residents submit Check-In checklists on arrival and request Staff Checkout Inspections before leaving or going on holiday."
             />
           ) : (
             <div className="space-y-3">
               {filteredInspections.map((insp) => {
                 const res = state.students.find((s) => s.id === insp.sid);
-                const rm = state.rooms.find((r) => r.id === insp.roomId);
+                const rm = state.rooms.find((r) => r.id === (res?.room || insp.roomId));
+                const isCheckoutReq =
+                  insp.type === 'check_out' &&
+                  insp.inspectionMode === 'checkout_request' &&
+                  insp.status !== 'Resolved';
+                const isStaffCheckout =
+                  insp.type === 'check_out' && insp.inspectionMode === 'staff_inspection';
                 const issuesCount = insp.items.filter(
                   (i) => i.declaration === 'Present but damaged' || i.declaration === 'Missing'
                 ).length;
@@ -599,9 +985,28 @@ export const InventoryAssetsView: React.FC<{
                         <span className="text-sm font-semibold text-[var(--ui-heading)]">
                           {res?.name || insp.sid} · {rm?.name || insp.roomId}
                         </span>
-                        <StatusLabel tone={insp.type === 'check_out' ? 'amber' : 'teal'}>
-                          {insp.type === 'check_out' ? 'Check-Out' : 'Check-In'}
+                        <StatusLabel
+                          tone={
+                            isCheckoutReq
+                              ? 'amber'
+                              : isStaffCheckout
+                                ? 'green'
+                                : insp.type === 'check_out'
+                                  ? 'amber'
+                                  : 'teal'
+                          }
+                        >
+                          {isCheckoutReq
+                            ? 'Checkout Request'
+                            : isStaffCheckout
+                              ? 'Staff Checkout'
+                              : insp.type === 'check_out'
+                                ? 'Check-Out'
+                                : 'Check-In'}
                         </StatusLabel>
+                        {insp.checkoutIntent === 'reserve_next_semester' && (
+                          <StatusLabel tone="teal">Reserving next semester</StatusLabel>
+                        )}
                         <StatusLabel
                           tone={
                             issuesCount > 0 && insp.status !== 'Resolved'
@@ -611,23 +1016,39 @@ export const InventoryAssetsView: React.FC<{
                                 : 'neutral'
                           }
                         >
-                          {issuesCount > 0
-                            ? `${issuesCount} issue(s) · ${insp.status}`
-                            : insp.status}
+                          {insp.inspectionOutcome
+                            ? insp.inspectionOutcome
+                            : issuesCount > 0
+                              ? `${issuesCount} issue(s) · ${insp.status}`
+                              : insp.status}
                         </StatusLabel>
                       </div>
                       <div className="text-xs text-[var(--ui-muted)]">
-                        Submitted {insp.submittedAt.slice(0, 16).replace('T', ' ')} ·{' '}
-                        {insp.items.length} item(s) inspected
+                        {isStaffCheckout && insp.inspectedBy
+                          ? `Inspected by ${insp.inspectedBy} on ${(insp.inspectedAt || insp.submittedAt).slice(0, 10)}`
+                          : `Submitted ${insp.submittedAt.slice(0, 16).replace('T', ' ')}`}{' '}
+                        · {insp.items.length} item(s)
                       </div>
                     </div>
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      onClick={() => setReviewingInspectionId(insp.id)}
-                    >
-                      Review &amp; compare
-                    </Button>
+                    <div className="flex flex-wrap gap-2">
+                      {isCheckoutReq && (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={() => openStaffCheckout(insp.sid, insp)}
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          Inspect &amp; Verify
+                        </Button>
+                      )}
+                      <Button
+                        variant={isCheckoutReq ? 'secondary' : 'primary'}
+                        size="sm"
+                        onClick={() => setReviewingInspectionId(insp.id)}
+                      >
+                        Review &amp; compare
+                      </Button>
+                    </div>
                   </div>
                 );
               })}
@@ -1033,12 +1454,7 @@ export const InventoryAssetsView: React.FC<{
           const rm = state.rooms.find((r) => r.id === reviewingInspection.roomId);
           const matchingCheckIn =
             reviewingInspection.type === 'check_out'
-              ? inspections.find(
-                  (i) =>
-                    i.sid === reviewingInspection.sid &&
-                    i.roomId === reviewingInspection.roomId &&
-                    i.type === 'check_in'
-                )
+              ? findBaselineCheckIn(reviewingInspection.sid, reviewingInspection.roomId)
               : undefined;
           const comparison =
             reviewingInspection.type === 'check_out'
@@ -1537,6 +1953,319 @@ export const InventoryAssetsView: React.FC<{
             <Button type="submit" variant="primary">Create task</Button>
           </div>
         </form>
+      </Modal>
+
+      {/* MODAL: Conduct Official Staff Checkout Inspection */}
+      <Modal
+        open={conductOpen}
+        onClose={() => setConductOpen(false)}
+        title="Conduct Staff Checkout Inspection"
+        subtitle="Inspect every item against the resident's saved check-in checklist and record next semester space reservation."
+        maxWidth="max-w-3xl"
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Field label="Resident *">
+              <select
+                value={conductSid}
+                onChange={(e) => {
+                  const sid = e.target.value;
+                  const res = state.students.find((s) => s.id === sid);
+                  setConductSid(sid);
+                  setConductReqId(null);
+                  setConductItems(sid ? buildStaffCheckoutItems(sid, res?.room || 'pending_allocation') : []);
+                  if (res?.ren?.st === 'Leaving') setConductResDecision('leaving');
+                  else setConductResDecision('reserved');
+                }}
+                className={inputCls}
+              >
+                <option value="">Select resident...</option>
+                {activeResidents.map((r) => {
+                  const rm = state.rooms.find((x) => x.id === r.room);
+                  return (
+                    <option key={r.id} value={r.id}>
+                      {r.name} ({rm?.name || r.room})
+                    </option>
+                  );
+                })}
+              </select>
+            </Field>
+            <Field label="Inspected by (Admin / Staff) *">
+              <input
+                value={conductInspector}
+                onChange={(e) => setConductInspector(e.target.value)}
+                placeholder="Inspector name"
+                className={inputCls}
+              />
+            </Field>
+            <Field label="Checkout date *">
+              <input
+                type="date"
+                value={conductDate}
+                onChange={(e) => setConductDate(e.target.value)}
+                className={inputCls}
+              />
+            </Field>
+          </div>
+
+          {conductSid && (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)] px-3 py-2 text-xs">
+                <span>
+                  {conductBaselineCheckIn ? (
+                    <>
+                      Loaded check-in baseline from{' '}
+                      <b>{conductBaselineCheckIn.submittedAt.slice(0, 10)}</b> (
+                      {conductBaselineCheckIn.items.length} item(s))
+                    </>
+                  ) : (
+                    'No prior check-in checklist found — using standard room template.'
+                  )}
+                </span>
+                {conductBaselineCheckIn && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setConductItems((prev) =>
+                        prev.map((it) => {
+                          const base = conductCheckInMap.get(it.itemId);
+                          if (!base || base.declaration === 'Unchecked') return it;
+                          return {
+                            ...it,
+                            declaration: base.declaration,
+                            discrepancyFlagged:
+                              base.declaration === 'Present but damaged' ||
+                              base.declaration === 'Missing',
+                          };
+                        })
+                      );
+                    }}
+                  >
+                    Match check-in conditions
+                  </Button>
+                )}
+              </div>
+
+              {conductNewIssues.length > 0 && (
+                <div className="rounded-lg border border-[#E7C8C6] dark:border-[#6E3532] bg-[#FAE9E8] dark:bg-[#3B1E1D] px-3 py-2 text-xs text-[#A23B36] dark:text-[#F49B96] flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>
+                    <b>{conductNewIssues.length}</b> item(s) worsened vs check-in checklist. Use{' '}
+                    <b>Save &amp; Refer Damage</b> below if a charge is required.
+                  </span>
+                </div>
+              )}
+
+              <div className="divide-y divide-[var(--ui-border)] max-h-[340px] overflow-y-auto pr-1">
+                {conductItems.map((item, idx) => {
+                  const base = conductCheckInMap.get(item.itemId);
+                  const isNewIssue =
+                    (item.declaration === 'Present but damaged' || item.declaration === 'Missing') &&
+                    (!base ||
+                      (base.declaration !== 'Present but damaged' && base.declaration !== 'Missing'));
+                  return (
+                    <div key={item.itemId} className="py-3 space-y-2 text-xs">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <div className="font-semibold text-sm text-[var(--ui-heading)] flex flex-wrap items-center gap-2">
+                            <span>{item.itemName} (×{item.expectedQty})</span>
+                            {isNewIssue && <StatusLabel tone="red">New issue</StatusLabel>}
+                          </div>
+                          {base && (
+                            <div className="text-[11px] text-[var(--ui-muted)]">
+                              Found at check-in: <b>{base.declaration}</b>
+                              {base.comment ? ` — “${base.comment}”` : ''}
+                            </div>
+                          )}
+                        </div>
+                        {base?.photo && (
+                          <img
+                            src={base.photo}
+                            alt={`Check-in ${item.itemName}`}
+                            className="h-10 w-10 rounded border border-[var(--ui-border)] object-cover"
+                          />
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                        {STAFF_CONDITION_BTNS.map((opt) => {
+                          const active = item.declaration === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() =>
+                                setConductItems((prev) =>
+                                  prev.map((it, i) =>
+                                    i === idx
+                                      ? {
+                                          ...it,
+                                          declaration: opt.value,
+                                          discrepancyFlagged:
+                                            opt.value === 'Present but damaged' ||
+                                            opt.value === 'Missing',
+                                        }
+                                      : it
+                                  )
+                                )
+                              }
+                              className={`px-2 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                                active
+                                  ? opt.activeCls
+                                  : 'border-[var(--ui-border-strong)] bg-[var(--ui-surface)] text-[var(--ui-ink)] hover:bg-[var(--ui-surface-subtle)]'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          value={item.comment || ''}
+                          onChange={(e) =>
+                            setConductItems((prev) =>
+                              prev.map((it, i) =>
+                                i === idx ? { ...it, comment: e.target.value } : it
+                              )
+                            )
+                          }
+                          placeholder="Staff inspection note (optional)"
+                          className={`${inputCls} flex-1 min-w-[180px]`}
+                        />
+                        <label className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-[var(--ui-border-strong)] text-xs cursor-pointer hover:bg-[var(--ui-surface-subtle)]">
+                          <Camera className="w-3.5 h-3.5" /> Photo
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const f = e.target.files?.[0];
+                              if (f) {
+                                const url = await compressPhotoFile(f);
+                                setConductItems((prev) =>
+                                  prev.map((it, i) => (i === idx ? { ...it, photo: url } : it))
+                                );
+                              }
+                            }}
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Next Semester Space Reservation Decision */}
+              <div className="space-y-2 pt-2 border-t border-[var(--ui-border)]">
+                <div className="text-xs font-semibold text-[var(--ui-heading)]">
+                  Next semester space reservation decision
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConductResDecision('reserved')}
+                    className={`rounded-lg border px-3 py-2 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
+                      conductResDecision === 'reserved'
+                        ? 'border-[var(--ui-accent)] bg-[var(--ui-accent-soft)] text-[var(--ui-accent)]'
+                        : 'border-[var(--ui-border-strong)] text-[var(--ui-ink)]'
+                    }`}
+                  >
+                    <CalendarCheck2 className="w-3.5 h-3.5" />
+                    Reserve space
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConductResDecision('leaving')}
+                    className={`rounded-lg border px-3 py-2 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
+                      conductResDecision === 'leaving'
+                        ? 'border-[#C28A28] bg-[#FCF7EC] text-[#7D5E23] dark:border-[#F4C46B] dark:bg-[#3A2B12] dark:text-[#F4C46B]'
+                        : 'border-[var(--ui-border-strong)] text-[var(--ui-ink)]'
+                    }`}
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Mark leaving
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConductResDecision('pending')}
+                    className={`rounded-lg border px-3 py-2 text-xs font-semibold cursor-pointer ${
+                      conductResDecision === 'pending'
+                        ? 'border-[var(--ui-accent)] bg-[var(--ui-surface-subtle)] text-[var(--ui-heading)]'
+                        : 'border-[var(--ui-border-strong)] text-[var(--ui-ink)]'
+                    }`}
+                  >
+                    Keep current status
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Field label="Inspection outcome">
+                  <select
+                    value={conductOutcome}
+                    onChange={(e) =>
+                      setConductOutcome(
+                        e.target.value as
+                          | 'Cleared'
+                          | 'Cleared with notes'
+                          | 'Issues found'
+                          | 'Damage referred'
+                      )
+                    }
+                    className={inputCls}
+                  >
+                    <option value="Cleared">Cleared — Room OK</option>
+                    <option value="Cleared with notes">Cleared with notes</option>
+                    <option value="Issues found">Issues found</option>
+                    <option value="Damage referred">Damage referred</option>
+                  </select>
+                </Field>
+                <Field label="Staff summary note (optional)">
+                  <input
+                    value={conductNote}
+                    onChange={(e) => setConductNote(e.target.value)}
+                    placeholder="Key received, room cleaned, notes..."
+                    className={inputCls}
+                  />
+                </Field>
+              </div>
+            </>
+          )}
+
+          {conductError && (
+            <div className="rounded-lg bg-[#FAE9E8] dark:bg-[#3B1E1D] text-[#A23B36] dark:text-[#F49B96] text-xs px-3 py-2">
+              {conductError}
+            </div>
+          )}
+
+          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[var(--ui-border)]">
+            <Button variant="secondary" onClick={() => setConductOpen(false)}>
+              Cancel
+            </Button>
+            {conductNewIssues.length > 0 && (
+              <Button
+                variant="danger"
+                disabled={conductSaving}
+                onClick={() => void handleSaveStaffCheckout(true)}
+              >
+                <ShieldAlert className="w-3.5 h-3.5" />
+                Save &amp; Refer Damage
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              disabled={conductSaving}
+              onClick={() => void handleSaveStaffCheckout(false)}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              {conductSaving ? 'Saving...' : 'Complete Staff Inspection'}
+            </Button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

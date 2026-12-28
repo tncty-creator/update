@@ -1,4 +1,5 @@
 import {
+  DEFAULT_AWARD_CATEGORIES,
   DEFAULT_TERMS,
   addMonths,
   hashPw,
@@ -8,6 +9,8 @@ import {
 } from './constants';
 import { postJournal } from './ledger';
 import { buildDefaultRoomTemplate } from './inventory';
+import { DEFAULT_PLAN_TIMEFRAMES } from './paymentTimeframes';
+import { deriveAcademicYearLabelFromDate } from './semester';
 import type { HostelState, Room } from '../types';
 
 export const STORAGE_KEY = 'tncty_hostel_v2';
@@ -35,6 +38,8 @@ export function seedEmptyState(): HostelState {
       location: 'Zomba, Malawi',
       cur: 'MK',
       sem: 'Semester 1',
+      academicYearLabel: deriveAcademicYearLabelFromDate(`${y}-01-15`),
+      semesterNumberInYear: 1,
       start: `${y}-01-15`,
       end: `${y}-05-31`,
       sid: 1,
@@ -61,13 +66,13 @@ export function seedEmptyState(): HostelState {
         { id: 'cs_1', key: 'Caretaker contact', value: 'Add caretaker phone number in Settings' },
         { id: 'cs_2', key: 'Check-in hours', value: '08:00 – 18:00' },
       ],
-      honoursNickname: 'Honours Scholars',
+      honoursNickname: 'GALANTA',
       cohortNames: {
-        y1: 'Freshers',
-        y2: 'Conties',
-        y3: 'Associates',
-        y4: 'Ambuye Finale & Galantas',
-        y5: 'Honours Scholars',
+        y1: 'FRESHMAN',
+        y2: 'CONTIE',
+        y3: 'ASSOCIATE',
+        y4: 'AMBUYE FINALE',
+        y5: 'GALANTA',
         pgDiploma: 'Postgraduate Diploma',
         masters: "Master's Degree",
         phd: 'Doctoral Degree (PhD)',
@@ -77,6 +82,17 @@ export function seedEmptyState(): HostelState {
       welcomeCampaignEnabled: true,
       semesterWelcomeDays: 14,
       disabledGreetingIds: [],
+      cohortTagMode: 'auto',
+      planTimeframes: { ...DEFAULT_PLAN_TIMEFRAMES },
+      awardsEnabled: false,
+      awardsTitle: 'TNCTY End-of-Year Awards & Honors',
+      serviceReviewsEnabled: false,
+      serviceReviewsTitle: 'Yearly Hostel Service Review & Suggestions',
+      semesterStatus: 'active',
+      reservationGraceDays: 20,
+      reservationFeeAmount: 20000,
+      holidayNotice: '',
+      rentalAdjustmentNotice: '',
     },
     rateHistory: [
       {
@@ -115,6 +131,12 @@ export function seedEmptyState(): HostelState {
     notifications: [],
     hostelEvents: [],
     plannerItems: [],
+    awardCategories: DEFAULT_AWARD_CATEGORIES.map((c) => ({ ...c })),
+    awardNominees: [],
+    awardVotes: [],
+    awardWinners: [],
+    serviceReviews: [],
+    slides: [],
   };
 }
 
@@ -123,6 +145,8 @@ export function buildSampleState(preserveAdminHash?: string): HostelState {
   const base = today();
   s.cfg.start = addMonths(base, -2);
   s.cfg.end = addMonths(base, 2);
+  s.cfg.academicYearLabel = deriveAcademicYearLabelFromDate(s.cfg.start);
+  s.cfg.semesterNumberInYear = 1;
   s.cfg.rS = 450000;
   s.cfg.rD = 300000;
   s.cfg.rM = 120000;
@@ -471,6 +495,15 @@ export function loadState(): HostelState {
       notifications: parsed.notifications || [],
       hostelEvents: parsed.hostelEvents || [],
       plannerItems: parsed.plannerItems || [],
+      awardCategories:
+        parsed.awardCategories !== undefined
+          ? parsed.awardCategories
+          : base.awardCategories,
+      awardNominees: parsed.awardNominees || [],
+      awardVotes: parsed.awardVotes || [],
+      awardWinners: parsed.awardWinners || [],
+      serviceReviews: parsed.serviceReviews || [],
+      slides: parsed.slides || [],
     };
   } catch {
     return seedEmptyState();

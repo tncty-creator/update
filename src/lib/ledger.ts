@@ -32,6 +32,7 @@ export interface ResidentFinancials {
   damageCharged: number;
   damagePaid: number;
   damageOutstanding: number; // Strictly separate from rental balance!
+  reservationFeePaid: number; // Non-refundable booking fee, strictly separate from rent
   pendingAmount: number; // Excluded from balance and income!
   isDefaulter: boolean;
   status: 'Paid up' | 'Credit' | 'Part paid' | 'Defaulter' | 'Former';
@@ -287,7 +288,11 @@ export function getResidentFinancials(
     sum(validPays.filter((p) => p.type === 'refund').map((p) => Math.max(0, Number(p.amt) || 0)))
   );
 
-  const totalReceived = round2(Math.max(0, rentPaid + advanceUnallocated - refundsPaid));
+  const carryCredit = round2(Math.max(0, Number(s.carryCredit) || 0));
+
+  const totalReceived = round2(
+    Math.max(0, rentPaid + advanceUnallocated + carryCredit - refundsPaid)
+  );
   const outstandingBalance = round2(Math.max(0, totalCharged - totalReceived));
   const creditBalance = round2(Math.max(0, totalReceived - totalCharged));
   const overdueAmount = round2(Math.max(0, dueToDate - totalReceived));
@@ -304,6 +309,14 @@ export function getResidentFinancials(
     )
   );
   const damageOutstanding = round2(Math.max(0, damageCharged - damagePaid));
+
+  const reservationFeePaid = round2(
+    sum(
+      state.pays
+        .filter((p) => p.sid === s.id && p.type === 'reservation' && !p.rev)
+        .map((p) => Math.max(0, Number(p.amt) || 0))
+    )
+  );
 
   const pendingAmount = round2(
     sum(
@@ -334,6 +347,7 @@ export function getResidentFinancials(
     damageCharged,
     damagePaid,
     damageOutstanding,
+    reservationFeePaid,
     pendingAmount,
     isDefaulter,
     status,
@@ -553,13 +567,25 @@ export function runReconciliation(state: HostelState): ReconciliationResult {
   );
 
   // Advance Rental Liability (Account 2000)
-  const expectedAdvance = round2(
+  const grossAdvancePays = round2(
     sum(
       state.pays
         .filter((p) => !p.rev && p.type === 'advance')
         .map((p) => p.amt)
     )
   );
+  const allocatedAdvance = round2(
+    sum(
+      state.journal
+        .filter((j) => j.sourceType === 'advance_allocation' && !j.reversedBy)
+        .flatMap((j) =>
+          j.lines
+            .filter((l) => l.accountCode === '2000')
+            .map((l) => Math.max(0, l.debit))
+        )
+    )
+  );
+  const expectedAdvance = round2(Math.max(0, grossAdvancePays - allocatedAdvance));
   const ledgerAdvance = round2(
     (accountTotals['2000']?.credit || 0) - (accountTotals['2000']?.debit || 0)
   );
@@ -571,6 +597,14 @@ export function runReconciliation(state: HostelState): ReconciliationResult {
 
   // Stay deposit deductions reconcile to total deposit movements
   const expectedDepBalance = round2(stayDepReceived - stayDepRefunded - stayDepDeducted);
+
+  // Non-refundable room reservation fees vs Revenue Account 4300
+  const resFeesCollected = round2(
+    sum(state.pays.filter((p) => !p.rev && p.type === 'reservation').map((p) => p.amt))
+  );
+  const ledgerResFees = round2(
+    (accountTotals['4300']?.credit || 0) - (accountTotals['4300']?.debit || 0)
+  );
 
   const checks: ReconciliationCheck[] = [
     {
@@ -648,6 +682,15 @@ export function runReconciliation(state: HostelState): ReconciliationResult {
           ? 'No duplicate transaction references found'
           : `Duplicates: ${duplicateRefs.join(', ')}`,
     },
+    {
+      id: 'reservation-revenue',
+      label: 'Non-refundable reservation fees vs. Ledger (4300)',
+      expected: resFeesCollected,
+      actual: ledgerResFees,
+      diff: round2(resFeesCollected - ledgerResFees),
+      ok: Math.abs(resFeesCollected - ledgerResFees) < 0.01,
+      detail: 'Room booking fees kept strictly separate from rental balances',
+    },
   ];
 
   const trialBalance: TrialBalanceRow[] = [
@@ -659,6 +702,7 @@ export function runReconciliation(state: HostelState): ReconciliationResult {
     { code: '4000', name: 'Rental Income', type: 'Revenue' },
     { code: '4100', name: 'Damage Recovery Income', type: 'Revenue' },
     { code: '4200', name: 'Holiday & Short-Stay Income', type: 'Revenue' },
+    { code: '4300', name: 'Room Reservation Fees (Non-Refundable)', type: 'Revenue' },
     { code: '5000', name: 'Operating Expenses', type: 'Expense' },
   ].map((acc) => {
     const t = accountTotals[acc.code] || { debit: 0, credit: 0 };
@@ -760,7 +804,9 @@ export function getReportData(
             ? 'Damage recoveries'
             : p.type === 'advance'
               ? 'Advance rental payments'
-              : 'Rental income';
+              : p.type === 'reservation'
+                ? 'Room reservation fees (non-refundable)'
+                : 'Rental income';
         rows.push({
           date: p.date,
           description: `${
@@ -768,7 +814,9 @@ export function getReportData(
               ? 'Damage payment'
               : p.type === 'advance'
                 ? 'Advance rental'
-                : 'Rental payment'
+                : p.type === 'reservation'
+                  ? 'Reservation fee'
+                  : 'Rental payment'
           } ${p.rc} · ${nameOf(p.sid)} (${p.periodLabel})`,
           category: cat,
           income: p.amt,

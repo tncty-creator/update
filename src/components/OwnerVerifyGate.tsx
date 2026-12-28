@@ -178,7 +178,7 @@ export const OwnerVerifyGate: React.FC<OwnerVerifyGateProps> = ({
 
   return (
     <div className="min-h-screen bg-[var(--ui-sidebar)] flex items-center justify-center p-6">
-      <div className="w-full max-w-md bg-[var(--ui-surface)] text-[var(--ui-ink)] rounded-2xl border border-[var(--ui-gold)]/50 shadow-2xl p-7 animate-modal-in">
+      <div className="w-full max-w-md bg-[var(--ui-surface)] text-[var(--ui-ink)] rounded-2xl border border-[var(--ui-secondary)]/50 shadow-2xl p-7 animate-modal-in">
         <div className="text-center mb-6">
           <div className="inline-flex items-center justify-center bg-white rounded-xl p-2 border border-[var(--ui-border)] mb-3">
             <BrandLogo className="h-10 w-auto" />

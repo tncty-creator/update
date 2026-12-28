@@ -377,11 +377,11 @@ export const CalendarEventsView: React.FC<CalendarEventsViewProps> = ({
                 onChange={(e) => setAcademicYear(e.target.value)}
               >
                 <option value="">All residents</option>
-                <option value="1">Year 1 (Freshers)</option>
-                <option value="2">Year 2 (Conties)</option>
-                <option value="3">Year 3 (Associates)</option>
-                <option value="4">Year 4 (Ambuye Finale & Galantas)</option>
-                <option value="5">Year 5 ({state.cfg.honoursNickname || 'Honours'})</option>
+                <option value="1">Year 1 (FRESHMAN)</option>
+                <option value="2">Year 2 (CONTIE)</option>
+                <option value="3">Year 3 (ASSOCIATE)</option>
+                <option value="4">Year 4 (AMBUYE FINALE)</option>
+                <option value="5">Year 5 ({state.cfg.honoursNickname || 'GALANTA'})</option>
               </select>
             </Field>
           </div>

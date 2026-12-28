@@ -62,9 +62,11 @@ export function downloadReceiptPdf(state: HostelState, payment: Payment) {
       ? 'Damage Charge Payment'
       : payment.type === 'advance'
         ? 'Advance Rental Payment'
-        : payment.type === 'refund'
-          ? 'Rental Refund Issued'
-          : 'Accommodation Rental Payment';
+        : payment.type === 'reservation'
+          ? 'Non-Refundable Room Reservation Fee'
+          : payment.type === 'refund'
+            ? 'Rental Refund Issued'
+            : 'Accommodation Rental Payment';
 
   const lines: Array<[string, number, boolean]> = [
     [state.cfg.name, 20, true],
@@ -99,15 +101,20 @@ export function downloadReceiptPdf(state: HostelState, payment: Payment) {
           [`Damage Balance Remaining: ${fmtMoney(fin.damageOutstanding, cur)}`, 11, false],
           [`Rental Balance (unaffected): ${fmtMoney(fin.outstandingBalance, cur)}`, 11, false],
         ] as Array<[string, number, boolean]>)
-      : ([
-          [`Rental Balance Remaining: ${fmtMoney(fin.outstandingBalance, cur)}`, 11, false],
-          ...(fin.creditBalance > 0
-            ? ([[`Advance / Credit Balance: ${fmtMoney(fin.creditBalance, cur)}`, 11, false]] as Array<[string, number, boolean]>)
-            : []),
-          ...(fin.damageOutstanding > 0
-            ? ([[`Separate Damage Balance Owed: ${fmtMoney(fin.damageOutstanding, cur)}`, 11, false]] as Array<[string, number, boolean]>)
-            : []),
-        ] as Array<[string, number, boolean]>)),
+      : payment.type === 'reservation'
+        ? ([
+            ['Fee Status: Non-refundable room booking fee (not part of rental fees)', 10, true],
+            [`Rental Balance (unaffected): ${fmtMoney(fin.outstandingBalance, cur)}`, 11, false],
+          ] as Array<[string, number, boolean]>)
+        : ([
+            [`Rental Balance Remaining: ${fmtMoney(fin.outstandingBalance, cur)}`, 11, false],
+            ...(fin.creditBalance > 0
+              ? ([[`Advance / Credit Balance: ${fmtMoney(fin.creditBalance, cur)}`, 11, false]] as Array<[string, number, boolean]>)
+              : []),
+            ...(fin.damageOutstanding > 0
+              ? ([[`Separate Damage Balance Owed: ${fmtMoney(fin.damageOutstanding, cur)}`, 11, false]] as Array<[string, number, boolean]>)
+              : []),
+          ] as Array<[string, number, boolean]>)),
     ['', 10, false],
     [`Recorded by: ${payment.by}`, 9, false],
     [state.cfg.receiptFooter || 'Thank you for staying with TENACITY Hostel.', 10, false],

@@ -11,7 +11,7 @@ import {
   Bell,
 } from 'lucide-react';
 import { addDays, addMonths, fmtMoney, today, uid } from '../lib/constants';
-import { getSchedule } from '../lib/ledger';
+import { getTimeframedSchedule } from '../lib/paymentTimeframes';
 import type {
   HostelState,
   PlannerItem,
@@ -95,7 +95,7 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
   }, [state.hostelEvents, resident.academicYear]);
 
   const rentSchedule = useMemo(() => {
-    return getSchedule(state, resident);
+    return getTimeframedSchedule(state, resident);
   }, [state, resident]);
 
   const openCreate = (presetDate?: string) => {

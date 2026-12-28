@@ -55,6 +55,20 @@
         "welcomeCampaignEnabled": { "type": "boolean" },
         "semesterWelcomeDays": { "type": "number" },
         "disabledGreetingIds": { "type": "array", "description": "Disabled built-in greeting IDs (max 300)." },
+        "cohortTagMode": { "type": "string", "enum": ["auto", "always", "off"], "description": "Controls display of student header cohort tags." },
+        "planTimeframes": { "type": "object", "description": "Configurable due-date timeframes, grace days, and repeat reminder interval per payment plan." },
+        "awardsEnabled": { "type": "boolean", "description": "Administrator master toggle for the End-of-Year Awards voting game." },
+        "awardsTitle": { "type": "string", "maxLength": 120, "description": "Customizable title for current awards season." },
+        "serviceReviewsEnabled": { "type": "boolean", "description": "Administrator master toggle for accepting yearly hostel service reviews." },
+        "serviceReviewsTitle": { "type": "string", "maxLength": 120, "description": "Customizable title for yearly service review round." },
+        "semesterStatus": { "type": "string", "enum": ["active", "holiday"], "description": "Current hostel operational status: active semester or holiday period between semesters." },
+        "holidayActivatedAt": { "type": "string", "maxLength": 20, "description": "ISO date (YYYY-MM-DD) when Holiday Mode was activated for computing the room reservation grace window." },
+        "reservationGraceDays": { "type": "number", "description": "Grace period in days after Holiday Mode activation for continuing residents to reserve their room (default 20)." },
+        "reservationFeeAmount": { "type": "number", "description": "Non-refundable room reservation fee separate from semester rental fees." },
+        "holidayNotice": { "type": "string", "maxLength": 300, "description": "Optional status note displayed to residents during holidays." },
+        "rentalAdjustmentNotice": { "type": "string", "maxLength": 600, "description": "Administrator notice explaining rental rate adjustments shown to residents." },
+        "academicYearLabel": { "type": "string", "maxLength": 32, "description": "Current academic year label (e.g. 2026/2027) spanning Semester 1 and Semester 2." },
+        "semesterNumberInYear": { "type": "number", "description": "1 for First Semester, 2 for Second Semester within the academic year." },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "shortName", "cur", "sem", "start", "end", "sid", "rS", "rD", "rM", "termsV", "updatedAt"]
@@ -85,16 +99,24 @@
         "email": { "type": "string", "maxLength": 200 },
         "room": { "type": "string", "maxLength": 128 },
         "rentalRate": { "type": "number" },
+        "carryCredit": { "type": "number" },
         "plan": { "type": "string", "enum": ["full", "twice", "monthly", "strict", "special"] },
         "since": { "type": "string", "maxLength": 20 },
         "departureDate": { "type": "string", "maxLength": 20 },
-        "clearanceStatus": { "type": "string", "enum": ["Cleared", "Outstanding balance"] },
+        "clearanceStatus": { "type": "string", "enum": ["Cleared", "Outstanding Balance", "Outstanding balance"] },
         "stayHistory": { "type": "array", "description": "Accommodation history per semester (max 30)." },
         "activated": { "type": "boolean" },
         "actTokenHash": { "type": "string", "maxLength": 128 },
         "actExp": { "type": "string", "maxLength": 20 },
         "academicYear": { "type": "number" },
         "academicYearUpdatedAt": { "type": "string", "maxLength": 20 },
+        "yearConfirmationPending": { "type": "boolean" },
+        "yearRolloverFromYear": { "type": "number" },
+        "yearRolloverToYear": { "type": "number" },
+        "yearConfirmationStatus": { "type": "string", "enum": ["pending", "confirmed", "repeating"] },
+        "reservationFeePaidSemId": { "type": "number" },
+        "reservationFeeAmount": { "type": "number" },
+        "reservationFeePaidAt": { "type": "string", "maxLength": 20 },
         "pin": { "type": "string", "maxLength": 128 },
         "photo": { "type": "string", "maxLength": 65000 },
         "theme": { "type": "object", "description": "Resident light/dark mode and custom interface color preferences." },
@@ -113,7 +135,7 @@
         "ownerUid": { "type": "string", "maxLength": 128 },
         "ownerEmail": { "type": "string", "maxLength": 200 },
         "sem": { "type": "number" },
-        "type": { "type": "string", "enum": ["rent", "advance", "damage", "refund"] },
+        "type": { "type": "string", "enum": ["rent", "advance", "damage", "refund", "reservation"] },
         "date": { "type": "string", "maxLength": 20 },
         "amt": { "type": "number" },
         "method": { "type": "string", "maxLength": 60 },
@@ -133,7 +155,7 @@
         "sid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerUid": { "type": "string", "maxLength": 128 },
         "ownerEmail": { "type": "string", "maxLength": 200 },
-        "type": { "type": "string", "enum": ["rent", "advance", "damage", "refund"] },
+        "type": { "type": "string", "enum": ["rent", "advance", "damage", "refund", "reservation"] },
         "date": { "type": "string", "maxLength": 20 },
         "amt": { "type": "number" },
         "method": { "type": "string", "maxLength": 60 },
@@ -373,7 +395,15 @@
         "submittedAt": { "type": "string", "maxLength": 40 },
         "status": { "type": "string", "enum": ["Submitted", "Under Review", "Resolved"] },
         "items": { "type": "array", "description": "Up to 40 inspected items with declarations." },
-        "summaryNote": { "type": "string", "maxLength": 1000 }
+        "summaryNote": { "type": "string", "maxLength": 1000 },
+        "inspectionMode": { "type": "string", "enum": ["resident_checkin", "checkout_request", "staff_inspection"] },
+        "checkoutIntent": { "type": "string", "enum": ["reserve_next_semester", "leaving_permanently"] },
+        "checkoutDate": { "type": "string", "maxLength": 20 },
+        "inspectedBy": { "type": "string", "maxLength": 120 },
+        "inspectedAt": { "type": "string", "maxLength": 40 },
+        "inspectionOutcome": { "type": "string", "enum": ["Cleared", "Cleared with notes", "Issues found", "Damage referred"] },
+        "staffNote": { "type": "string", "maxLength": 1000 },
+        "reservationDecision": { "type": "string", "enum": ["reserved", "leaving", "pending"] }
       },
       "required": ["id", "type", "sid", "roomId", "semId", "residentConfirmed", "submittedAt", "status", "items"]
     },
@@ -519,6 +549,137 @@
         "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "ownerUid", "sid", "kind", "title", "date", "recurring", "completed", "reminderEnabled", "createdAt", "updatedAt"]
+    },
+    "AwardCategory": {
+      "title": "AwardCategory",
+      "description": "Hostel award category for end-of-year voting.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 300 },
+        "icon": { "type": "string", "maxLength": 16 },
+        "active": { "type": "boolean" },
+        "order": { "type": "number" }
+      },
+      "required": ["id", "title", "active"]
+    },
+    "AwardNominee": {
+      "title": "AwardNominee",
+      "description": "PII-free nominee eligibility summary with synced display photo for end-of-year awards (residents who stayed 2+ semesters).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "preferredName": { "type": "string", "maxLength": 80 },
+        "un": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "roomName": { "type": "string", "maxLength": 80 },
+        "photo": { "type": "string", "maxLength": 65000 },
+        "semestersStayed": { "type": "number" },
+        "qualified": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "name", "un", "semestersStayed", "qualified", "active", "updatedAt"]
+    },
+    "AwardWinner": {
+      "title": "AwardWinner",
+      "description": "Published end-of-year award winner and administrator congratulatory message shown in resident and admin portals.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "categoryTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "categoryIcon": { "type": "string", "maxLength": 16 },
+        "nomineeSid": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "nomineeName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "nomineeRoom": { "type": "string", "maxLength": 80 },
+        "nomineePhoto": { "type": "string", "maxLength": 65000 },
+        "voteCount": { "type": "number" },
+        "votePercent": { "type": "number" },
+        "totalCategoryVotes": { "type": "number" },
+        "congratsMessage": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "semesterLabel": { "type": "string", "maxLength": 80 },
+        "publishedAt": { "type": "string", "maxLength": 40 },
+        "publishedBy": { "type": "string", "minLength": 1, "maxLength": 120 }
+      },
+      "required": [
+        "id",
+        "categoryId",
+        "categoryTitle",
+        "nomineeSid",
+        "nomineeName",
+        "voteCount",
+        "votePercent",
+        "totalCategoryVotes",
+        "congratsMessage",
+        "publishedAt",
+        "publishedBy"
+      ]
+    },
+    "AwardVote": {
+      "title": "AwardVote",
+      "description": "Resident vote cast for an award category.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "voterSid": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "voterUid": { "type": "string", "maxLength": 128 },
+        "voterEmail": { "type": "string", "maxLength": 200 },
+        "voterName": { "type": "string", "maxLength": 140 },
+        "nomineeSid": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "nomineeName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "nomineeRoom": { "type": "string", "maxLength": 80 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "categoryId", "voterSid", "nomineeSid", "nomineeName", "createdAt"]
+    },
+    "ServiceReview": {
+      "title": "ServiceReview",
+      "description": "Student yearly review of hostel services and suggestions to make TNCTY a worthwhile home away from home.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sid": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 200 },
+        "residentName": { "type": "string", "maxLength": 140 },
+        "roomName": { "type": "string", "maxLength": 80 },
+        "academicYear": { "type": "number" },
+        "semesterLabel": { "type": "string", "maxLength": 80 },
+        "ratings": { "type": "object", "description": "1-5 ratings for wifi, cleanliness, security, powerWater, studyEnvironment, managementSupport, facilities, community." },
+        "overallScore": { "type": "number" },
+        "highlightText": { "type": "string", "maxLength": 1000 },
+        "improvementSuggestions": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "wouldRecommend": { "type": "string", "enum": ["Definitely", "Probably", "Not sure", "No"] },
+        "isAnonymous": { "type": "boolean" },
+        "adminStatus": { "type": "string", "enum": ["New", "Under Review", "Planned", "Implemented"] },
+        "adminNotes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "sid", "ratings", "overallScore", "improvementSuggestions", "wouldRecommend", "isAnonymous", "createdAt"]
+    },
+    "BannerSlide": {
+      "title": "BannerSlide",
+      "description": "Administrator-managed slideshow banner displayed right after the top bar in Resident and Admin portals.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 80 },
+        "subtitle": { "type": "string", "maxLength": 160 },
+        "badge": { "type": "string", "maxLength": 32 },
+        "image": { "type": "string", "minLength": 1, "maxLength": 120000 },
+        "ctaLabel": { "type": "string", "maxLength": 32 },
+        "ctaTab": { "type": "string", "maxLength": 32 },
+        "active": { "type": "boolean" },
+        "order": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "image", "active", "order", "updatedAt"]
     }
   },
   "firestore": {
@@ -629,6 +790,30 @@
     "/plannerItems/{itemId}": {
       "schema": { "$ref": "#/entities/PlannerItem" },
       "description": "Strictly private resident My Planner items (no admin read/write access)."
+    },
+    "/awardCategories/{catId}": {
+      "schema": { "$ref": "#/entities/AwardCategory" },
+      "description": "Admin-configured award categories for the end of year game."
+    },
+    "/awardNominees/{nomineeId}": {
+      "schema": { "$ref": "#/entities/AwardNominee" },
+      "description": "PII-free nominee eligibility cards for verified resident voting."
+    },
+    "/awardVotes/{voteId}": {
+      "schema": { "$ref": "#/entities/AwardVote" },
+      "description": "Resident votes for award categories."
+    },
+    "/awardWinners/{winnerId}": {
+      "schema": { "$ref": "#/entities/AwardWinner" },
+      "description": "Published award winners and personalized congratulatory messages."
+    },
+    "/serviceReviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/ServiceReview" },
+      "description": "Student yearly reviews and suggestions on hostel services."
+    },
+    "/slides/{slideId}": {
+      "schema": { "$ref": "#/entities/BannerSlide" },
+      "description": "Editable banner slideshow items managed by administrators and displayed to verified residents."
     }
   }
 }

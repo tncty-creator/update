@@ -43,6 +43,7 @@ interface LoginViewProps {
   }>;
   authReady?: boolean;
   syncState?: CloudSyncState;
+  onStartCheckIn?: () => void;
   onLoadSample: () => void;
   notify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }
@@ -56,6 +57,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   onVerifyGoogleReset,
   authReady = true,
   syncState = 'local',
+  onStartCheckIn,
   onLoadSample,
   notify,
 }) => {
@@ -735,6 +737,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
             {roleTab === 'student' && (
               <div className="mt-5 pt-4 border-t border-[var(--ui-border)] space-y-3">
+                <Button
+                  type="button"
+                  variant="gold"
+                  size="md"
+                  onClick={() => (onStartCheckIn ? onStartCheckIn() : openRegModal())}
+                  className="w-full"
+                >
+                  <UserCheck className="w-4 h-4" />
+                  <span>New resident? Start 3-step check-in</span>
+                </Button>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <button
                     type="button"

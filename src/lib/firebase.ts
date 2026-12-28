@@ -15,6 +15,7 @@ import {
   getFirestore,
   initializeFirestore,
   limit,
+  onSnapshot,
   persistentLocalCache,
   persistentMultipleTabManager,
   query,
@@ -26,6 +27,8 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { seedEmptyState } from './storage';
+import { sanitizePlanTimeframesForCloud } from './paymentTimeframes';
+import { loadPendingAdminLocalSlides } from './session';
 import {
   computeResidentSelfServicePatch,
   docBaselineKey,
@@ -42,10 +45,16 @@ import {
   type CloudBaselineMap,
   type SyncOp,
 } from './syncStore';
+import { buildAwardNominees } from './awards';
 import type {
   ApplicationRecord,
   AppNotification,
   AuditLogEntry,
+  AwardCategory,
+  AwardNominee,
+  AwardVote,
+  AwardWinner,
+  BannerSlide,
   ChangeRequest,
   ConsumableItem,
   DamageCharge,
@@ -67,6 +76,7 @@ import type {
   Resident,
   Room,
   RoomInventoryTemplate,
+  ServiceReview,
   StockMovement,
   SyncConflict,
 } from '../types';
@@ -166,10 +176,12 @@ export interface FirestoreErrorInfo {
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
-  path: string | null
+  path: string | null,
+  details?: string
 ): never {
+  const baseMessage = error instanceof Error ? error.message : String(error);
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: details ? `${baseMessage} [${details}]` : baseMessage,
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
@@ -305,7 +317,7 @@ export async function checkIsAdminUser(user: User): Promise<boolean> {
         await setDoc(doc(db, 'admins', user.uid), {
           uid: user.uid,
           email: (user.email || ADMIN_BOOTSTRAP_EMAIL).toLowerCase(),
-          displayName: user.displayName || 'Administrator',
+          displayName: (user.displayName || 'Administrator').slice(0, 120),
           createdAt: new Date().toISOString(),
         });
       }
@@ -381,7 +393,7 @@ export function sanitizeConfigForCloud(cfg: HostelConfig): Record<string, unknow
         })
       : undefined;
 
-  const adminTheme = sanitizeThemeForCloud(cfg.adminTheme);
+  const cleanAdminTheme = sanitizeThemeForCloud(cfg.adminTheme);
   const customSettings = Array.isArray(cfg.customSettings)
     ? cfg.customSettings
         .filter((x) => x && typeof x === 'object')
@@ -401,12 +413,12 @@ export function sanitizeConfigForCloud(cfg: HostelConfig): Record<string, unknow
       : undefined;
 
   return stripUndefined({
-    name: String(cfg.name || defaults.name).slice(0, 120) || defaults.name,
-    shortName: String(cfg.shortName || defaults.shortName).slice(0, 24) || defaults.shortName,
+    name: String(cfg.name || defaults.name).trim().slice(0, 120) || defaults.name,
+    shortName: String(cfg.shortName || defaults.shortName).trim().slice(0, 24) || defaults.shortName,
     slogan: String(cfg.slogan ?? '').slice(0, 200),
     location: String(cfg.location ?? '').slice(0, 120),
-    cur: String(cfg.cur || defaults.cur).slice(0, 12) || defaults.cur,
-    sem: String(cfg.sem || defaults.sem).slice(0, 80) || defaults.sem,
+    cur: String(cfg.cur || defaults.cur).trim().slice(0, 12) || defaults.cur,
+    sem: String(cfg.sem || defaults.sem).trim().slice(0, 80) || defaults.sem,
     start: isoDateOr(cfg.start, defaults.start),
     end: isoDateOr(cfg.end, defaults.end),
     sid: nonNegNum(cfg.sid, 1),
@@ -429,10 +441,10 @@ export function sanitizeConfigForCloud(cfg: HostelConfig): Record<string, unknow
     je: nonNegNum(cfg.je, 0),
     ...(typeof cfg.lastDl === 'string' ? { lastDl: cfg.lastDl.slice(0, 20) } : {}),
     paymentMethods: Array.isArray(cfg.paymentMethods)
-      ? cfg.paymentMethods.map((m) => String(m || '').slice(0, 60)).filter(Boolean).slice(0, 20)
+      ? cfg.paymentMethods.map((m) => String(m ?? '').trim().slice(0, 60)).filter(Boolean).slice(0, 20)
       : defaults.paymentMethods,
     expenseCategories: Array.isArray(cfg.expenseCategories)
-      ? cfg.expenseCategories.map((c) => String(c || '').slice(0, 80)).filter(Boolean).slice(0, 30)
+      ? cfg.expenseCategories.map((c) => String(c ?? '').trim().slice(0, 80)).filter(Boolean).slice(0, 30)
       : defaults.expenseCategories,
     paymentInstructions: String(cfg.paymentInstructions ?? '').slice(0, 2000),
     receiptFooter: String(cfg.receiptFooter ?? '').slice(0, 400),
@@ -443,7 +455,7 @@ export function sanitizeConfigForCloud(cfg: HostelConfig): Record<string, unknow
     ...(typeof cfg.adminPhoto === 'string' && cfg.adminPhoto
       ? { adminPhoto: cfg.adminPhoto.slice(0, 65000) }
       : {}),
-    ...(adminTheme ? { adminTheme } : {}),
+    ...(cleanAdminTheme ? { adminTheme: cleanAdminTheme } : {}),
     ...(typeof cfg.honoursNickname === 'string' && cfg.honoursNickname
       ? { honoursNickname: cfg.honoursNickname.slice(0, 60) }
       : {}),
@@ -463,10 +475,56 @@ export function sanitizeConfigForCloud(cfg: HostelConfig): Record<string, unknow
     ...(Array.isArray(cfg.disabledGreetingIds) && cfg.disabledGreetingIds.length > 0
       ? {
           disabledGreetingIds: cfg.disabledGreetingIds
-            .map((id) => String(id || '').slice(0, 128))
+            .map((id) => String(id ?? '').trim().slice(0, 128))
             .filter(Boolean)
             .slice(0, 300),
         }
+      : {}),
+    ...(cfg.cohortTagMode === 'auto' ||
+    cfg.cohortTagMode === 'always' ||
+    cfg.cohortTagMode === 'off'
+      ? { cohortTagMode: cfg.cohortTagMode }
+      : {}),
+    ...(cfg.planTimeframes && typeof cfg.planTimeframes === 'object'
+      ? { planTimeframes: sanitizePlanTimeframesForCloud(cfg.planTimeframes) }
+      : {}),
+    ...(typeof cfg.awardsEnabled === 'boolean' ? { awardsEnabled: cfg.awardsEnabled } : {}),
+    ...(typeof cfg.awardsTitle === 'string' && cfg.awardsTitle
+      ? { awardsTitle: cfg.awardsTitle.slice(0, 120) }
+      : {}),
+    ...(typeof cfg.serviceReviewsEnabled === 'boolean'
+      ? { serviceReviewsEnabled: cfg.serviceReviewsEnabled }
+      : {}),
+    ...(typeof cfg.serviceReviewsTitle === 'string' && cfg.serviceReviewsTitle
+      ? { serviceReviewsTitle: cfg.serviceReviewsTitle.slice(0, 120) }
+      : {}),
+    ...(cfg.semesterStatus === 'active' || cfg.semesterStatus === 'holiday'
+      ? { semesterStatus: cfg.semesterStatus }
+      : {}),
+    ...(typeof cfg.holidayActivatedAt === 'string' && cfg.holidayActivatedAt.trim()
+      ? { holidayActivatedAt: cfg.holidayActivatedAt.trim().slice(0, 20) }
+      : {}),
+    ...(typeof cfg.reservationGraceDays === 'number' &&
+    Number.isFinite(cfg.reservationGraceDays) &&
+    cfg.reservationGraceDays >= 0
+      ? { reservationGraceDays: Math.max(1, Math.min(90, Math.round(cfg.reservationGraceDays))) }
+      : {}),
+    ...(typeof cfg.reservationFeeAmount === 'number' &&
+    Number.isFinite(cfg.reservationFeeAmount) &&
+    cfg.reservationFeeAmount >= 0
+      ? { reservationFeeAmount: nonNegNum(cfg.reservationFeeAmount, 0) }
+      : {}),
+    ...(typeof cfg.holidayNotice === 'string' && cfg.holidayNotice.trim()
+      ? { holidayNotice: cfg.holidayNotice.trim().slice(0, 300) }
+      : {}),
+    ...(typeof cfg.rentalAdjustmentNotice === 'string' && cfg.rentalAdjustmentNotice.trim()
+      ? { rentalAdjustmentNotice: cfg.rentalAdjustmentNotice.trim().slice(0, 600) }
+      : {}),
+    ...(typeof cfg.academicYearLabel === 'string' && cfg.academicYearLabel.trim()
+      ? { academicYearLabel: cfg.academicYearLabel.trim().slice(0, 32) }
+      : {}),
+    ...(cfg.semesterNumberInYear === 1 || cfg.semesterNumberInYear === 2
+      ? { semesterNumberInYear: cfg.semesterNumberInYear }
       : {}),
     updatedAt: new Date().toISOString().slice(0, 40),
   });
@@ -491,6 +549,7 @@ const ALLOWED_RESIDENT_CLOUD_KEYS = new Set([
   'since',
   'carry',
   'carryDue',
+  'carryCredit',
   'notice',
   'leave',
   'leaving',
@@ -515,6 +574,13 @@ const ALLOWED_RESIDENT_CLOUD_KEYS = new Set([
   'stg',
   'academicYear',
   'academicYearUpdatedAt',
+  'yearConfirmationPending',
+  'yearRolloverFromYear',
+  'yearRolloverToYear',
+  'yearConfirmationStatus',
+  'reservationFeePaidSemId',
+  'reservationFeeAmount',
+  'reservationFeePaidAt',
   'reg',
   'idt',
   'idn',
@@ -547,13 +613,26 @@ function sanitizeResidentForCloud(r: Resident): Record<string, unknown> {
     }
   }
   const cleanTheme = sanitizeThemeForCloud(r.theme);
+  const validPlan =
+    r.plan === 'full' ||
+    r.plan === 'twice' ||
+    r.plan === 'monthly' ||
+    r.plan === 'strict' ||
+    r.plan === 'special'
+      ? r.plan
+      : 'full';
   return stripUndefined({
     ...picked,
-    un: String(r.un || '').slice(0, 32),
-    name: String(r.name || '').slice(0, 140),
+    un: String(r.un || '').slice(0, 32) || 'TNC',
+    name: String(r.name || '').slice(0, 140) || 'Resident',
     phone: String(r.phone || '').slice(0, 40),
+    room: String(r.room || '').slice(0, 128),
+    plan: validPlan,
     email: r.email ? String(r.email).toLowerCase().slice(0, 200) : '',
     rentalRate: nonNegNum(r.rentalRate, 0),
+    ...(typeof r.carryCredit === 'number' && r.carryCredit > 0
+      ? { carryCredit: nonNegNum(r.carryCredit, 0) }
+      : {}),
     since: String(r.since || '').slice(0, 20),
     createdAt: String(r.createdAt || new Date().toISOString()).slice(0, 40),
     ...(typeof r.preferredName === 'string'
@@ -562,8 +641,19 @@ function sanitizeResidentForCloud(r: Resident): Record<string, unknown> {
     ...(typeof r.academicYearUpdatedAt === 'string'
       ? { academicYearUpdatedAt: r.academicYearUpdatedAt.slice(0, 20) }
       : {}),
+    ...(typeof r.reservationFeePaidAt === 'string' && r.reservationFeePaidAt
+      ? { reservationFeePaidAt: r.reservationFeePaidAt.slice(0, 20) }
+      : {}),
     ...(typeof r.photo === 'string' ? { photo: r.photo.slice(0, 65000) } : {}),
     ...(Array.isArray(r.stayHistory) ? { stayHistory: r.stayHistory.slice(-30) } : {}),
+    ...(r.ren && typeof r.ren === 'object'
+      ? {
+          ren: {
+            st: String(r.ren.st || '').slice(0, 60),
+            at: String(r.ren.at || '').slice(0, 20),
+          },
+        }
+      : { ren: undefined }),
     ...(cleanTheme ? { theme: cleanTheme } : { theme: undefined }),
   });
 }
@@ -644,6 +734,138 @@ function enrichOwner<T extends { sid: string; ownerUid?: string; ownerEmail?: st
   };
 }
 
+function sanitizePaymentForCloud(
+  p: Payment,
+  studentsById?: Map<string, Resident>
+): Record<string, unknown> {
+  const enriched = studentsById ? enrichOwner(p, studentsById) : p;
+  const amtNum = Number(enriched.amt);
+  const safeType =
+    enriched.type === 'rent' ||
+    enriched.type === 'advance' ||
+    enriched.type === 'damage' ||
+    enriched.type === 'refund' ||
+    enriched.type === 'reservation'
+      ? enriched.type
+      : 'rent';
+  const cleanAllocs = Array.isArray(enriched.allocations)
+    ? enriched.allocations
+        .filter((a) => a && typeof a === 'object')
+        .slice(0, 24)
+        .map((a) => ({
+          period: String(a.period || '').slice(0, 80),
+          amount: Number(a.amount) || 0,
+        }))
+    : undefined;
+  const cleanRev =
+    enriched.rev && typeof enriched.rev === 'object'
+      ? stripUndefined({
+          date: String(enriched.rev.date || '').slice(0, 20),
+          why: String(enriched.rev.why || '').slice(0, 300),
+          by: String(enriched.rev.by || 'Administrator').slice(0, 80),
+          ...(enriched.rev.reversalJournalId
+            ? { reversalJournalId: String(enriched.rev.reversalJournalId).slice(0, 128) }
+            : {}),
+        })
+      : undefined;
+
+  return stripUndefined({
+    id: String(enriched.id || '').slice(0, 128),
+    rc: String(enriched.rc || 'TNCTY-00001').slice(0, 40) || 'TNCTY-00001',
+    sid: String(enriched.sid || '').slice(0, 128),
+    ...(enriched.ownerUid ? { ownerUid: String(enriched.ownerUid).slice(0, 128) } : {}),
+    ...(enriched.ownerEmail
+      ? { ownerEmail: String(enriched.ownerEmail).toLowerCase().slice(0, 200) }
+      : {}),
+    sem: Math.max(1, Number(enriched.sem) || 1),
+    type: safeType,
+    date: String(enriched.date || new Date().toISOString().slice(0, 10)).slice(0, 20),
+    amt: Number.isFinite(amtNum) && amtNum > 0 ? Math.round(amtNum * 100) / 100 : 1,
+    method: String(enriched.method || 'Mobile Money').trim().slice(0, 60) || 'Mobile Money',
+    ref: typeof enriched.ref === 'string' ? enriched.ref.slice(0, 120) : '',
+    note: typeof enriched.note === 'string' ? enriched.note.slice(0, 500) : '',
+    periodLabel:
+      String(enriched.periodLabel || 'Rental payment').trim().slice(0, 120) || 'Rental payment',
+    ...(cleanAllocs && cleanAllocs.length > 0 ? { allocations: cleanAllocs } : {}),
+    ...(enriched.journalId ? { journalId: String(enriched.journalId).slice(0, 128) } : {}),
+    by: String(enriched.by || 'Administrator').slice(0, 80) || 'Administrator',
+    ...(cleanRev ? { rev: cleanRev } : {}),
+  });
+}
+
+function sanitizePendingPaymentForCloud(
+  p: PendingPayment,
+  studentsById?: Map<string, Resident>
+): Record<string, unknown> {
+  const enriched = studentsById ? enrichOwner(p, studentsById) : p;
+  const amtNum = Number(enriched.amt);
+  const safeType =
+    enriched.type === 'rent' ||
+    enriched.type === 'advance' ||
+    enriched.type === 'damage' ||
+    enriched.type === 'refund' ||
+    enriched.type === 'reservation'
+      ? enriched.type
+      : 'rent';
+  const cleanAllocs = Array.isArray(enriched.allocations)
+    ? enriched.allocations
+        .filter((a) => a && typeof a === 'object')
+        .slice(0, 24)
+        .map((a) => ({
+          period: String(a.period || '').slice(0, 80),
+          amount: Number(a.amount) || 0,
+        }))
+    : undefined;
+  return stripUndefined({
+    id: String(enriched.id || '').slice(0, 128),
+    sid: String(enriched.sid || '').slice(0, 128),
+    ...(enriched.ownerUid ? { ownerUid: String(enriched.ownerUid).slice(0, 128) } : {}),
+    ...(enriched.ownerEmail
+      ? { ownerEmail: String(enriched.ownerEmail).toLowerCase().slice(0, 200) }
+      : {}),
+    type: safeType,
+    date: String(enriched.date || new Date().toISOString().slice(0, 10)).slice(0, 20),
+    amt: Number.isFinite(amtNum) && amtNum > 0 ? Math.round(amtNum * 100) / 100 : 1,
+    method: String(enriched.method || 'Mobile Money').trim().slice(0, 60) || 'Mobile Money',
+    ref: String(enriched.ref || 'PENDING').trim().slice(0, 120) || 'PENDING',
+    note: typeof enriched.note === 'string' ? enriched.note.slice(0, 500) : '',
+    periodLabel:
+      String(enriched.periodLabel || 'Rental payment').trim().slice(0, 120) || 'Rental payment',
+    ...(cleanAllocs && cleanAllocs.length > 0 ? { allocations: cleanAllocs } : {}),
+    by: enriched.by === 'admin' ? 'admin' : 'resident',
+    status: enriched.status === 'Rejected' ? 'Rejected' : 'Pending',
+    ...(enriched.rejectReason ? { rejectReason: String(enriched.rejectReason).slice(0, 400) } : {}),
+    ...(enriched.rejectedAt ? { rejectedAt: String(enriched.rejectedAt).slice(0, 40) } : {}),
+    submittedAt: String(enriched.submittedAt || new Date().toISOString()).slice(0, 40),
+  });
+}
+
+function sanitizeJournalForCloud(j: JournalEntry): Record<string, unknown> {
+  return stripUndefined({
+    id: String(j.id || '').slice(0, 128),
+    entryNo: String(j.entryNo || 'JE-00001').slice(0, 40) || 'JE-00001',
+    date: String(j.date || new Date().toISOString().slice(0, 10)).slice(0, 20),
+    timestamp: String(j.timestamp || new Date().toISOString()).slice(0, 40),
+    description: String(j.description || 'Ledger entry').trim().slice(0, 500) || 'Ledger entry',
+    sourceType: String(j.sourceType || 'adjustment').slice(0, 60) || 'adjustment',
+    sourceId: String(j.sourceId || j.id || 'entry').slice(0, 128) || 'entry',
+    lines: (j.lines || []).slice(0, 20).map((l) =>
+      stripUndefined({
+        accountCode: String(l.accountCode || '1000'),
+        debit: Number(l.debit) || 0,
+        credit: Number(l.credit) || 0,
+        ...(l.residentId ? { residentId: String(l.residentId).slice(0, 128) } : {}),
+        ...(l.stayId ? { stayId: String(l.stayId).slice(0, 128) } : {}),
+        ...(typeof l.note === 'string' ? { note: l.note.slice(0, 200) } : {}),
+      })
+    ),
+    postedBy: String(j.postedBy || 'Administrator').slice(0, 80),
+    ...(j.reversalOf ? { reversalOf: String(j.reversalOf).slice(0, 128) } : {}),
+    ...(j.reversedBy ? { reversedBy: String(j.reversedBy).slice(0, 128) } : {}),
+    ...(j.reason ? { reason: String(j.reason).slice(0, 400) } : {}),
+  });
+}
+
 function sanitizeTemplateForCloud(t: RoomInventoryTemplate): Record<string, unknown> {
   return stripUndefined({
     ...t,
@@ -665,17 +887,69 @@ function sanitizeInspectionForCloud(
   studentsById?: Map<string, Resident>
 ): Record<string, unknown> {
   const enriched = studentsById ? enrichOwner(insp, studentsById) : insp;
+  const validType = enriched.type === 'check_out' ? 'check_out' : 'check_in';
+  const validStatus =
+    enriched.status === 'Under Review' || enriched.status === 'Resolved'
+      ? enriched.status
+      : 'Submitted';
+  const validMode =
+    enriched.inspectionMode === 'resident_checkin' ||
+    enriched.inspectionMode === 'checkout_request' ||
+    enriched.inspectionMode === 'staff_inspection'
+      ? enriched.inspectionMode
+      : undefined;
+  const validIntent =
+    enriched.checkoutIntent === 'reserve_next_semester' ||
+    enriched.checkoutIntent === 'leaving_permanently'
+      ? enriched.checkoutIntent
+      : undefined;
+  const validOutcome =
+    enriched.inspectionOutcome === 'Cleared' ||
+    enriched.inspectionOutcome === 'Cleared with notes' ||
+    enriched.inspectionOutcome === 'Issues found' ||
+    enriched.inspectionOutcome === 'Damage referred'
+      ? enriched.inspectionOutcome
+      : undefined;
+  const validResDecision =
+    enriched.reservationDecision === 'reserved' ||
+    enriched.reservationDecision === 'leaving' ||
+    enriched.reservationDecision === 'pending'
+      ? enriched.reservationDecision
+      : undefined;
+
   return stripUndefined({
-    ...enriched,
+    id: String(enriched.id || '').slice(0, 128),
+    type: validType,
+    sid: String(enriched.sid || '').slice(0, 128),
+    ownerUid: enriched.ownerUid ? String(enriched.ownerUid).slice(0, 128) : undefined,
+    ownerEmail: enriched.ownerEmail
+      ? String(enriched.ownerEmail).toLowerCase().slice(0, 200)
+      : undefined,
+    roomId: String(enriched.roomId || 'pending_allocation').slice(0, 128),
+    semId: Math.max(1, Math.floor(Number(enriched.semId) || 1)),
+    templateId: enriched.templateId ? String(enriched.templateId).slice(0, 128) : undefined,
+    residentConfirmed: Boolean(enriched.residentConfirmed),
+    submittedAt: String(enriched.submittedAt || new Date().toISOString()).slice(0, 40),
+    status: validStatus,
     summaryNote: enriched.summaryNote ? String(enriched.summaryNote).slice(0, 1000) : undefined,
-    items: (enriched.items || []).slice(0, 40).map((it) => {
+    inspectionMode: validMode,
+    checkoutIntent: validIntent,
+    checkoutDate: enriched.checkoutDate ? String(enriched.checkoutDate).slice(0, 20) : undefined,
+    inspectedBy: enriched.inspectedBy ? String(enriched.inspectedBy).slice(0, 120) : undefined,
+    inspectedAt: enriched.inspectedAt ? String(enriched.inspectedAt).slice(0, 40) : undefined,
+    inspectionOutcome: validOutcome,
+    staffNote: enriched.staffNote ? String(enriched.staffNote).slice(0, 1000) : undefined,
+    reservationDecision: validResDecision,
+    items: (Array.isArray(enriched.items) ? enriched.items : []).slice(0, 40).map((it) => {
       const { photo, ...rest } = it;
       return stripUndefined({
         ...rest,
         comment: rest.comment ? String(rest.comment).slice(0, 500) : undefined,
         reviewNote: rest.reviewNote ? String(rest.reviewNote).slice(0, 500) : undefined,
-        photo: photo && photo.length <= 32000 ? photo : undefined,
-        decisionHistory: rest.decisionHistory ? rest.decisionHistory.slice(-20) : undefined,
+        photo: typeof photo === 'string' && photo.length <= 32000 ? photo : undefined,
+        decisionHistory: Array.isArray(rest.decisionHistory)
+          ? rest.decisionHistory.slice(-20)
+          : undefined,
       });
     }),
   });
@@ -687,6 +961,144 @@ function sanitizeAssetForCloud(a: HostelAsset): Record<string, unknown> {
     ...rest,
     photo: photo && photo.length <= 65000 ? photo : undefined,
     history: rest.history ? rest.history.slice(-50) : undefined,
+  });
+}
+
+function sanitizeAwardCategoryForCloud(c: AwardCategory): Record<string, unknown> {
+  return stripUndefined({
+    id: String(c.id || '').slice(0, 128),
+    title: String(c.title || 'Award Category').slice(0, 120) || 'Award Category',
+    ...(c.description ? { description: String(c.description).slice(0, 300) } : {}),
+    ...(c.icon ? { icon: String(c.icon).slice(0, 16) } : {}),
+    active: Boolean(c.active),
+    ...(typeof c.order === 'number' && Number.isFinite(c.order) && c.order >= 0
+      ? { order: c.order }
+      : {}),
+  });
+}
+
+function sanitizeAwardNomineeForCloud(n: AwardNominee): Record<string, unknown> {
+  const cleanPhoto =
+    typeof n.photo === 'string' && n.photo.length > 0 && n.photo.length <= 65000
+      ? n.photo
+      : undefined;
+  return stripUndefined({
+    id: String(n.id || '').slice(0, 128),
+    name: String(n.name || 'Resident').slice(0, 140) || 'Resident',
+    ...(n.preferredName ? { preferredName: String(n.preferredName).slice(0, 80) } : {}),
+    un: String(n.un || 'TNC').slice(0, 32) || 'TNC',
+    ...(n.roomName ? { roomName: String(n.roomName).slice(0, 80) } : {}),
+    ...(cleanPhoto ? { photo: cleanPhoto } : {}),
+    semestersStayed: nonNegNum(n.semestersStayed, 1),
+    qualified: Boolean(n.qualified),
+    active: Boolean(n.active),
+    updatedAt: String(n.updatedAt || new Date().toISOString()).slice(0, 40),
+  });
+}
+
+function sanitizeAwardWinnerForCloud(w: AwardWinner): Record<string, unknown> {
+  const cleanPhoto =
+    typeof w.nomineePhoto === 'string' &&
+    w.nomineePhoto.length > 0 &&
+    w.nomineePhoto.length <= 65000
+      ? w.nomineePhoto
+      : undefined;
+  const pct = Math.max(0, Math.min(100, Math.round(Number(w.votePercent) || 0)));
+  return stripUndefined({
+    id: String(w.id || '').slice(0, 128),
+    categoryId: String(w.categoryId || '').slice(0, 128),
+    categoryTitle: String(w.categoryTitle || 'Hostel Award').slice(0, 120) || 'Hostel Award',
+    ...(w.categoryIcon ? { categoryIcon: String(w.categoryIcon).slice(0, 16) } : {}),
+    nomineeSid: String(w.nomineeSid || '').slice(0, 32),
+    nomineeName: String(w.nomineeName || 'Resident').slice(0, 140) || 'Resident',
+    ...(w.nomineeRoom ? { nomineeRoom: String(w.nomineeRoom).slice(0, 80) } : {}),
+    ...(cleanPhoto ? { nomineePhoto: cleanPhoto } : {}),
+    voteCount: nonNegNum(w.voteCount, 0),
+    votePercent: pct,
+    totalCategoryVotes: nonNegNum(w.totalCategoryVotes, 0),
+    congratsMessage:
+      String(w.congratsMessage || 'Congratulations on your TNCTY Hostel Award!').slice(0, 1000) ||
+      'Congratulations!',
+    ...(w.semesterLabel ? { semesterLabel: String(w.semesterLabel).slice(0, 80) } : {}),
+    publishedAt: String(w.publishedAt || new Date().toISOString()).slice(0, 40),
+    publishedBy: String(w.publishedBy || 'Administrator').slice(0, 120) || 'Administrator',
+  });
+}
+
+function sanitizeAwardVoteForCloud(v: AwardVote): Record<string, unknown> {
+  return stripUndefined({
+    id: String(v.id || '').slice(0, 128),
+    categoryId: String(v.categoryId || '').slice(0, 128),
+    voterSid: String(v.voterSid || '').slice(0, 32),
+    ...(v.voterUid ? { voterUid: String(v.voterUid).slice(0, 128) } : {}),
+    ...(v.voterEmail ? { voterEmail: String(v.voterEmail).toLowerCase().slice(0, 200) } : {}),
+    ...(v.voterName ? { voterName: String(v.voterName).slice(0, 140) } : {}),
+    nomineeSid: String(v.nomineeSid || '').slice(0, 32),
+    nomineeName: String(v.nomineeName || 'Nominee').slice(0, 140) || 'Nominee',
+    ...(v.nomineeRoom ? { nomineeRoom: String(v.nomineeRoom).slice(0, 80) } : {}),
+    ...(v.reason ? { reason: String(v.reason).slice(0, 500) } : {}),
+    createdAt: String(v.createdAt || new Date().toISOString()).slice(0, 40),
+    ...(v.updatedAt ? { updatedAt: String(v.updatedAt).slice(0, 40) } : {}),
+  });
+}
+
+function sanitizeServiceReviewForCloud(r: ServiceReview): Record<string, unknown> {
+  const clampRating = (val: unknown): number => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return 3;
+    return Math.max(1, Math.min(5, Math.round(n)));
+  };
+  const score = Math.max(1, Math.min(5, Number(r.overallScore) || 3));
+  const suggestions =
+    String(r.improvementSuggestions || '').trim().slice(0, 2000) ||
+    'Keep improving TNCTY Hostel services.';
+  return stripUndefined({
+    id: String(r.id || '').slice(0, 128),
+    sid: String(r.sid || '').slice(0, 32),
+    ...(r.ownerUid ? { ownerUid: String(r.ownerUid).slice(0, 128) } : {}),
+    ...(r.ownerEmail ? { ownerEmail: String(r.ownerEmail).toLowerCase().slice(0, 200) } : {}),
+    ...(r.residentName ? { residentName: String(r.residentName).slice(0, 140) } : {}),
+    ...(r.roomName ? { roomName: String(r.roomName).slice(0, 80) } : {}),
+    ...(typeof r.academicYear === 'number' && r.academicYear >= 0
+      ? { academicYear: r.academicYear }
+      : {}),
+    ...(r.semesterLabel ? { semesterLabel: String(r.semesterLabel).slice(0, 80) } : {}),
+    ratings: {
+      wifi: clampRating(r.ratings?.wifi),
+      cleanliness: clampRating(r.ratings?.cleanliness),
+      security: clampRating(r.ratings?.security),
+      powerWater: clampRating(r.ratings?.powerWater),
+      studyEnvironment: clampRating(r.ratings?.studyEnvironment),
+      managementSupport: clampRating(r.ratings?.managementSupport),
+      facilities: clampRating(r.ratings?.facilities),
+      community: clampRating(r.ratings?.community),
+    },
+    overallScore: score,
+    ...(r.highlightText ? { highlightText: String(r.highlightText).slice(0, 1000) } : {}),
+    improvementSuggestions: suggestions,
+    wouldRecommend: r.wouldRecommend || 'Definitely',
+    isAnonymous: Boolean(r.isAnonymous),
+    ...(r.adminStatus ? { adminStatus: r.adminStatus } : {}),
+    ...(r.adminNotes ? { adminNotes: String(r.adminNotes).slice(0, 500) } : {}),
+    createdAt: String(r.createdAt || new Date().toISOString()).slice(0, 40),
+    ...(r.updatedAt ? { updatedAt: String(r.updatedAt).slice(0, 40) } : {}),
+  });
+}
+
+function sanitizeSlideForCloud(s: BannerSlide): Record<string, unknown> {
+  const image = String(s.image || '').trim();
+  const safeImage = image.length <= 120000 ? image : image.slice(0, 120000);
+  return stripUndefined({
+    id: String(s.id || '').slice(0, 128),
+    ...(s.title ? { title: String(s.title).trim().slice(0, 80) } : {}),
+    ...(s.subtitle ? { subtitle: String(s.subtitle).trim().slice(0, 160) } : {}),
+    ...(s.badge ? { badge: String(s.badge).trim().slice(0, 32) } : {}),
+    image: safeImage,
+    ...(s.ctaLabel ? { ctaLabel: String(s.ctaLabel).trim().slice(0, 32) } : {}),
+    ...(s.ctaTab ? { ctaTab: String(s.ctaTab).trim().slice(0, 32) } : {}),
+    active: Boolean(s.active),
+    order: nonNegNum(s.order, 0),
+    updatedAt: String(s.updatedAt || new Date().toISOString()).slice(0, 40),
   });
 }
 
@@ -718,6 +1130,12 @@ function labelForEntity(path: string, docId: string, data?: Record<string, unkno
   if (path === 'hostelEvents') return `Official event: ${String(data?.title || docId)}`;
   if (path === 'notifications') return `Notification: ${String(data?.title || docId)}`;
   if (path === 'plannerItems') return `Planner item: ${String(data?.title || docId)}`;
+  if (path === 'awardCategories') return `Award category: ${String(data?.title || docId)}`;
+  if (path === 'awardNominees') return `Award nominee: ${String(data?.name || docId)}`;
+  if (path === 'awardVotes') return `Award vote: ${String(data?.nomineeName || docId)}`;
+  if (path === 'awardWinners') return `Award winner: ${String(data?.nomineeName || docId)}`;
+  if (path === 'serviceReviews') return `Service review: ${String(data?.residentName || docId)}`;
+  if (path === 'slides') return `Banner slide: ${String(data?.title || docId)}`;
   return `${path}/${docId}`;
 }
 
@@ -747,6 +1165,12 @@ function updateBaselineFromPull(
   state.req.forEach((r) => put('requests', r.id, { ...r }));
   (state.greetings || []).forEach((g) => put('greetings', g.id, { ...g }));
   (state.hostelEvents || []).forEach((ev) => put('hostelEvents', ev.id, { ...ev }));
+  (state.awardCategories || []).forEach((c) =>
+    put('awardCategories', c.id, sanitizeAwardCategoryForCloud(c))
+  );
+  (state.slides || []).forEach((sl) =>
+    put('slides', sl.id, sanitizeSlideForCloud(sl))
+  );
   (state.inventoryTemplates || []).forEach((t) =>
     put('inventoryTemplates', t.id, sanitizeTemplateForCloud(t))
   );
@@ -773,16 +1197,43 @@ function updateBaselineFromPull(
     (state.assets || []).forEach((a) => put('assets', a.id, sanitizeAssetForCloud(a)));
     (state.consumables || []).forEach((c) => put('consumables', c.id, { ...c }));
     (state.stockMovements || []).forEach((sm) => put('stockMovements', sm.id, { ...sm }));
+    (state.awardNominees || []).forEach((n) =>
+      put('awardNominees', n.id, sanitizeAwardNomineeForCloud(n))
+    );
+    (state.awardVotes || []).forEach((v) =>
+      put('awardVotes', v.id, sanitizeAwardVoteForCloud(v))
+    );
+    (state.awardWinners || []).forEach((w) =>
+      put('awardWinners', w.id, sanitizeAwardWinnerForCloud(w))
+    );
+    (state.serviceReviews || []).forEach((r) =>
+      put('serviceReviews', r.id, sanitizeServiceReviewForCloud(r))
+    );
     (state.notifications || [])
       .filter((n) => n.recipientRole === 'admin')
       .forEach((n) => put('notifications', n.id, { ...n }));
   } else {
+    const email = (user.email || '').toLowerCase();
     (state.notifications || [])
       .filter((n) => n.recipientRole === 'resident')
       .forEach((n) => put('notifications', n.id, { ...n }));
     (state.plannerItems || [])
       .filter((p) => p.ownerUid === user.uid)
       .forEach((p) => put('plannerItems', p.id, { ...p }));
+    (state.awardVotes || [])
+      .filter(
+        (v) =>
+          v.voterUid === user.uid ||
+          (email && v.voterEmail?.toLowerCase() === email)
+      )
+      .forEach((v) => put('awardVotes', v.id, sanitizeAwardVoteForCloud(v)));
+    (state.serviceReviews || [])
+      .filter(
+        (r) =>
+          r.ownerUid === user.uid ||
+          (email && r.ownerEmail?.toLowerCase() === email)
+      )
+      .forEach((r) => put('serviceReviews', r.id, sanitizeServiceReviewForCloud(r)));
   }
 
   saveCloudBaseline(baseline);
@@ -861,6 +1312,53 @@ async function pullCloudStateInternal(
     // Fallback gracefully to local hostelEvents if offline or rules not yet live
   }
 
+  let awardCategoriesList: AwardCategory[] =
+    localState.awardCategories !== undefined
+      ? localState.awardCategories
+      : base.awardCategories || [];
+  try {
+    const catSnap = await getDocs(query(collection(db, 'awardCategories'), limit(80)));
+    if (!catSnap.empty) {
+      awardCategoriesList = catSnap.docs
+        .map((d) => d.data() as AwardCategory)
+        .sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+    }
+  } catch {
+    // Fallback gracefully to local/default categories if offline or rules not yet live
+  }
+
+  let awardNomineesList: AwardNominee[] = localState.awardNominees || [];
+  try {
+    const nomSnap = await getDocs(query(collection(db, 'awardNominees'), limit(500)));
+    if (!nomSnap.empty) {
+      awardNomineesList = nomSnap.docs.map((d) => d.data() as AwardNominee);
+    }
+  } catch {
+    // Fallback gracefully to local nominees if offline
+  }
+
+  let awardWinnersList: AwardWinner[] = localState.awardWinners || [];
+  try {
+    const winSnap = await getDocs(query(collection(db, 'awardWinners'), limit(120)));
+    awardWinnersList = winSnap.docs.map((d) => d.data() as AwardWinner);
+  } catch {
+    // Fallback gracefully to local winners if offline
+  }
+
+  let slidesList: BannerSlide[] = localState.slides || [];
+  try {
+    const slideSnap = await getDocs(query(collection(db, 'slides'), limit(30)));
+    if (!slideSnap.empty) {
+      slidesList = slideSnap.docs
+        .map((d) => d.data() as BannerSlide)
+        .sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+    } else if (isAdmin || loadPendingAdminLocalSlides() === null) {
+      slidesList = [];
+    }
+  } catch {
+    // Fallback gracefully to local slides if offline or rules not yet live
+  }
+
   if (!isAdmin) {
     const email = (user.email || '').toLowerCase();
     const residentsMap = new Map<string, Resident>();
@@ -915,6 +1413,27 @@ async function pullCloudStateInternal(
       }
     };
 
+    const loadOwnVotes = async (): Promise<AwardVote[]> => {
+      try {
+        const q1 = query(
+          collection(db, 'awardVotes'),
+          where('voterUid', '==', user.uid),
+          limit(100)
+        );
+        const q2 = query(
+          collection(db, 'awardVotes'),
+          where('voterEmail', '==', email),
+          limit(100)
+        );
+        const [a, b] = await Promise.all([getDocs(q1), getDocs(q2)]);
+        const m = new Map<string, AwardVote>();
+        [...a.docs, ...b.docs].forEach((d) => m.set(d.id, d.data() as AwardVote));
+        return Array.from(m.values());
+      } catch {
+        return localState.awardVotes || [];
+      }
+    };
+
     const loadStrictlyUid = async <T extends { id: string }>(col: string): Promise<T[]> => {
       try {
         const q1 = query(
@@ -929,23 +1448,62 @@ async function pullCloudStateInternal(
       }
     };
 
-    const [pays, pendRemote, dmg, reqRemote, inspRemote, maintRemote, notifRemote, plannerRemote] =
-      await Promise.all([
-        loadOwned<Payment>('payments'),
-        loadOwned<PendingPayment>('pendingPayments'),
-        loadOwned<DamageCharge>('damages'),
-        loadOwned<ChangeRequest>('requests'),
-        loadOwned<InventoryInspection>('inventoryInspections').catch(
-          () => localState.inventoryInspections || []
-        ),
-        loadOwned<MaintenanceTask>('maintenanceTasks').catch(
-          () => localState.maintenanceTasks || []
-        ),
-        loadOwned<AppNotification>('notifications').catch(
-          () => localState.notifications || []
-        ),
-        loadStrictlyUid<PlannerItem>('plannerItems'),
-      ]);
+    const loadResidentNotifications = async (): Promise<AppNotification[]> => {
+      try {
+        const q1 = query(
+          collection(db, 'notifications'),
+          where('recipientRole', '==', 'resident'),
+          where('ownerUid', '==', user.uid),
+          limit(200)
+        );
+        const q2 = query(
+          collection(db, 'notifications'),
+          where('recipientRole', '==', 'resident'),
+          where('ownerEmail', '==', email),
+          limit(200)
+        );
+        const [a, b] = await Promise.all([getDocs(q1), getDocs(q2)]);
+        const m = new Map<string, AppNotification>();
+        [...a.docs, ...b.docs].forEach((d) => m.set(d.id, d.data() as AppNotification));
+        return Array.from(m.values());
+      } catch {
+        return (localState.notifications || []).filter(
+          (n) => n.recipientRole === 'resident'
+        );
+      }
+    };
+
+    const [
+      pays,
+      pendRemote,
+      dmg,
+      reqRemote,
+      inspRemote,
+      maintRemote,
+      notifRemote,
+      plannerRemote,
+      votesRemote,
+      reviewsRemote,
+      regsRemote,
+    ] = await Promise.all([
+      loadOwned<Payment>('payments'),
+      loadOwned<PendingPayment>('pendingPayments'),
+      loadOwned<DamageCharge>('damages'),
+      loadOwned<ChangeRequest>('requests'),
+      loadOwned<InventoryInspection>('inventoryInspections').catch(
+        () => localState.inventoryInspections || []
+      ),
+      loadOwned<MaintenanceTask>('maintenanceTasks').catch(
+        () => localState.maintenanceTasks || []
+      ),
+      loadResidentNotifications(),
+      loadStrictlyUid<PlannerItem>('plannerItems'),
+      loadOwnVotes(),
+      loadOwned<ServiceReview>('serviceReviews').catch(
+        () => localState.serviceReviews || []
+      ),
+      loadOwned<RegistrationRequest>('registrations').catch(() => [] as RegistrationRequest[]),
+    ]);
 
     // Merge still-queued resident submissions so offline submissions stay visible
     const pendMap = new Map(pendRemote.map((p) => [p.id, p]));
@@ -988,6 +1546,35 @@ async function pullCloudStateInternal(
       }
     });
 
+    const votesMap = new Map(votesRemote.map((v) => [v.id, v]));
+    const localVotesById = new Map((localState.awardVotes || []).map((v) => [v.id, v]));
+    for (const op of pendingQueue) {
+      if (op.path !== 'awardVotes') continue;
+      if (op.type === 'delete') votesMap.delete(op.docId);
+      else {
+        const lv = localVotesById.get(op.docId);
+        if (lv) votesMap.set(op.docId, lv);
+      }
+    }
+
+    const reviewsMap = new Map(reviewsRemote.map((r) => [r.id, r]));
+    const localReviewsById = new Map((localState.serviceReviews || []).map((r) => [r.id, r]));
+    for (const op of pendingQueue) {
+      if (op.path !== 'serviceReviews') continue;
+      if (op.type === 'delete') reviewsMap.delete(op.docId);
+      else {
+        const lr = localReviewsById.get(op.docId);
+        if (lr) reviewsMap.set(op.docId, lr);
+      }
+    }
+
+    const regsMap = new Map(regsRemote.map((r) => [r.id, r]));
+    (localState.regs || []).forEach((r) => {
+      if (pendingKeys.has(docBaselineKey('registrations', r.id))) {
+        regsMap.set(r.id, r);
+      }
+    });
+
     const mergedCfg: HostelConfig = {
       ...base.cfg,
       ...(cfgDoc ? (cfgDoc as Partial<HostelConfig>) : {}),
@@ -1003,6 +1590,7 @@ async function pullCloudStateInternal(
       pend: Array.from(pendMap.values()),
       dmg,
       req: Array.from(reqMap.values()),
+      regs: regsMap.size > 0 ? Array.from(regsMap.values()) : localState.regs,
       greetings: greetingsList,
       inventoryTemplates,
       inventoryInspections: Array.from(inspMap.values()),
@@ -1010,14 +1598,20 @@ async function pullCloudStateInternal(
       hostelEvents,
       notifications: Array.from(notifMap.values()),
       plannerItems: Array.from(plannerMap.values()),
+      awardCategories: awardCategoriesList,
+      awardNominees: awardNomineesList,
+      awardVotes: Array.from(votesMap.values()),
+      awardWinners: awardWinnersList,
+      serviceReviews: Array.from(reviewsMap.values()),
+      slides: slidesList,
     };
 
-    if (cfgDoc || myResidents.length > 0) {
+    if (cfgDoc || myResidents.length > 0 || regsMap.size > 0) {
       updateBaselineFromPull(nextState, false, user, cfgDoc, null, pendingKeys);
     }
 
     return {
-      hasCloudData: Boolean(cfgDoc || myResidents.length > 0),
+      hasCloudData: Boolean(cfgDoc || myResidents.length > 0 || regsMap.size > 0),
       state: nextState,
     };
   }
@@ -1050,6 +1644,8 @@ async function pullCloudStateInternal(
     consumables,
     stockMovements,
     maintenanceTasks,
+    awardVotesRemote,
+    serviceReviewsRemote,
     adminNotifications,
     metaSnap,
     secSnap,
@@ -1076,6 +1672,10 @@ async function pullCloudStateInternal(
     ),
     loadAll<MaintenanceTask>('maintenanceTasks', 300).catch(
       () => localState.maintenanceTasks || []
+    ),
+    loadAll<AwardVote>('awardVotes', 1000).catch(() => localState.awardVotes || []),
+    loadAll<ServiceReview>('serviceReviews', 500).catch(
+      () => localState.serviceReviews || []
     ),
     getDocs(
       query(
@@ -1229,6 +1829,36 @@ async function pullCloudStateInternal(
       hostelEvents,
       localState.hostelEvents || []
     ),
+    awardCategories: mergePendingCollection(
+      'awardCategories',
+      awardCategoriesList,
+      localState.awardCategories || []
+    ).sort((a, b) => (a.order ?? 999) - (b.order ?? 999)),
+    awardNominees: mergePendingCollection(
+      'awardNominees',
+      awardNomineesList,
+      localState.awardNominees || []
+    ),
+    awardVotes: mergePendingCollection(
+      'awardVotes',
+      awardVotesRemote,
+      localState.awardVotes || []
+    ),
+    awardWinners: mergePendingCollection(
+      'awardWinners',
+      awardWinnersList,
+      localState.awardWinners || []
+    ),
+    serviceReviews: mergePendingCollection(
+      'serviceReviews',
+      serviceReviewsRemote,
+      localState.serviceReviews || []
+    ),
+    slides: mergePendingCollection(
+      'slides',
+      slidesList,
+      localState.slides || []
+    ).sort((a, b) => (a.order ?? 999) - (b.order ?? 999)),
     notifications: mergePendingCollection(
       'notifications',
       adminNotifications,
@@ -1405,12 +2035,12 @@ export async function pushFullCloudState(
   );
   state.pays.forEach((p) => {
     if (!existingPaymentIds.has(p.id)) {
-      ops.push(makeOp('set', 'payments', p.id, stripUndefined({ ...enrichOwner(p, studentsById) })));
+      ops.push(makeOp('set', 'payments', p.id, sanitizePaymentForCloud(p, studentsById)));
     }
   });
   state.pend.forEach((p) =>
     ops.push(
-      makeOp('set', 'pendingPayments', p.id, stripUndefined({ ...enrichOwner(p, studentsById) }))
+      makeOp('set', 'pendingPayments', p.id, sanitizePendingPaymentForCloud(p, studentsById))
     )
   );
   state.dmg.forEach((d) => {
@@ -1426,7 +2056,7 @@ export async function pushFullCloudState(
   state.stays.forEach((h) => ops.push(makeOp('set', 'stays', h.id, stripUndefined({ ...h }))));
   state.journal.forEach((j) => {
     if (!existingJournalIds.has(j.id)) {
-      ops.push(makeOp('set', 'journal', j.id, stripUndefined({ ...j })));
+      ops.push(makeOp('set', 'journal', j.id, sanitizeJournalForCloud(j)));
     }
   });
   state.reconciliations.forEach((r) => {
@@ -1480,9 +2110,33 @@ export async function pushFullCloudState(
   (state.hostelEvents || []).forEach((ev) =>
     ops.push(makeOp('set', 'hostelEvents', ev.id, stripUndefined({ ...ev })))
   );
+  (state.awardCategories || []).forEach((c) =>
+    ops.push(makeOp('set', 'awardCategories', c.id, sanitizeAwardCategoryForCloud(c)))
+  );
+  buildAwardNominees(state, state.awardNominees).forEach((n) =>
+    ops.push(makeOp('set', 'awardNominees', n.id, sanitizeAwardNomineeForCloud(n)))
+  );
+  (state.awardVotes || []).forEach((v) =>
+    ops.push(makeOp('set', 'awardVotes', v.id, sanitizeAwardVoteForCloud(v)))
+  );
+  (state.awardWinners || []).forEach((w) =>
+    ops.push(makeOp('set', 'awardWinners', w.id, sanitizeAwardWinnerForCloud(w)))
+  );
+  (state.serviceReviews || []).forEach((r) =>
+    ops.push(makeOp('set', 'serviceReviews', r.id, sanitizeServiceReviewForCloud(r)))
+  );
+  (state.slides || []).forEach((sl) =>
+    ops.push(makeOp('set', 'slides', sl.id, sanitizeSlideForCloud(sl)))
+  );
   (state.notifications || [])
-    .filter((n) => n.recipientRole === 'admin' && !existingNotifIds.has(n.id))
-    .forEach((n) => ops.push(makeOp('set', 'notifications', n.id, stripUndefined({ ...n }))));
+    .filter((n) => !existingNotifIds.has(n.id))
+    .forEach((n) => {
+      const payload =
+        n.recipientRole === 'resident' && n.sid
+          ? enrichOwner({ ...n, sid: n.sid }, studentsById)
+          : n;
+      ops.push(makeOp('set', 'notifications', n.id, stripUndefined({ ...payload })));
+    });
 
   const logOffset = Math.max(0, state.log.length - 150);
   state.log.slice(-150).forEach((entry, i) => {
@@ -1519,6 +2173,202 @@ export async function pushFullCloudState(
   saveSyncQueue([]);
 }
 
+const CONFIG_REQUIRED_KEYS = [
+  'name',
+  'shortName',
+  'cur',
+  'sem',
+  'start',
+  'end',
+  'sid',
+  'rS',
+  'rD',
+  'rM',
+  'termsV',
+  'updatedAt',
+] as const;
+
+const CONFIG_ALLOWED_KEYS = new Set([
+  'name',
+  'shortName',
+  'slogan',
+  'location',
+  'cur',
+  'sem',
+  'start',
+  'end',
+  'sid',
+  'rS',
+  'rD',
+  'rM',
+  'rateEffectiveDate',
+  'cc',
+  'form',
+  'terms',
+  'termsV',
+  'termsPublishedAt',
+  'lead',
+  'rc',
+  'un',
+  'je',
+  'lastDl',
+  'paymentMethods',
+  'expenseCategories',
+  'paymentInstructions',
+  'receiptFooter',
+  'customSettings',
+  'adminName',
+  'adminPhoto',
+  'adminTheme',
+  'honoursNickname',
+  'cohortNames',
+  'bibleTranslation',
+  'greetingFrequency',
+  'welcomeCampaignEnabled',
+  'semesterWelcomeDays',
+  'disabledGreetingIds',
+  'cohortTagMode',
+  'planTimeframes',
+  'awardsEnabled',
+  'awardsTitle',
+  'serviceReviewsEnabled',
+  'serviceReviewsTitle',
+  'semesterStatus',
+  'holidayActivatedAt',
+  'reservationGraceDays',
+  'reservationFeeAmount',
+  'holidayNotice',
+  'rentalAdjustmentNotice',
+  'academicYearLabel',
+  'semesterNumberInYear',
+  'updatedAt',
+]);
+
+function describeConfigRuleViolations(data: Record<string, unknown>): string {
+  const issues: string[] = [];
+  for (const req of CONFIG_REQUIRED_KEYS) {
+    if (!(req in data)) issues.push(`missing:${req}`);
+  }
+  for (const k of Object.keys(data)) {
+    if (!CONFIG_ALLOWED_KEYS.has(k)) issues.push(`extra:${k}`);
+  }
+  const strMax: Record<string, number> = {
+    name: 120,
+    shortName: 24,
+    slogan: 200,
+    location: 120,
+    cur: 12,
+    sem: 80,
+    start: 20,
+    end: 20,
+    rateEffectiveDate: 20,
+    cc: 10,
+    form: 500,
+    terms: 12000,
+    termsPublishedAt: 20,
+    lastDl: 20,
+    paymentInstructions: 2000,
+    receiptFooter: 400,
+    adminName: 120,
+    adminPhoto: 65000,
+    honoursNickname: 60,
+    bibleTranslation: 32,
+    awardsTitle: 120,
+    serviceReviewsTitle: 120,
+    holidayActivatedAt: 20,
+    holidayNotice: 300,
+    rentalAdjustmentNotice: 600,
+    academicYearLabel: 32,
+    updatedAt: 40,
+  };
+  for (const [k, max] of Object.entries(strMax)) {
+    if (k in data) {
+      const v = data[k];
+      if (typeof v !== 'string') issues.push(`type:${k}=${typeof v}`);
+      else if (v.length > max) issues.push(`len:${k}=${v.length}>${max}`);
+    }
+  }
+  for (const k of ['start', 'end']) {
+    const v = data[k];
+    if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) {
+      issues.push(`date:${k}`);
+    }
+  }
+  for (const k of [
+    'sid',
+    'rS',
+    'rD',
+    'rM',
+    'lead',
+    'rc',
+    'un',
+    'je',
+    'semesterWelcomeDays',
+    'semesterNumberInYear',
+    'reservationGraceDays',
+    'reservationFeeAmount',
+  ]) {
+    if (k in data) {
+      const v = data[k];
+      if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) issues.push(`num:${k}`);
+    }
+  }
+  if (typeof data.termsV !== 'number' || !Number.isFinite(data.termsV) || data.termsV < 1) {
+    issues.push('num:termsV');
+  }
+  return issues.length > 0 ? issues.join(',') : `schema-ok;keys=${Object.keys(data).length}`;
+}
+
+function isPermissionDeniedError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  const code =
+    err && typeof err === 'object' && 'code' in err
+      ? String((err as { code: unknown }).code).toLowerCase()
+      : '';
+  return (
+    code.includes('permission-denied') ||
+    code.includes('permission_denied') ||
+    msg.includes('missing or insufficient permissions')
+  );
+}
+
+async function commitSingleOpWithDiagnostics(op: SyncOp): Promise<void> {
+  const ref = doc(db, op.path, op.docId);
+  const runOnce = async () => {
+    if (op.type === 'set' && op.data) {
+      await setDoc(ref, op.data);
+    } else if (op.type === 'update' && op.data) {
+      await updateDoc(ref, op.data);
+    } else if (op.type === 'delete') {
+      await deleteDoc(ref);
+    }
+  };
+
+  try {
+    await runOnce();
+  } catch (singleErr) {
+    if (isPermissionDeniedError(singleErr) && auth.currentUser) {
+      // Force-refresh ID token once in case a cached token missed updated claims
+      try {
+        await auth.currentUser.getIdToken(true);
+        await runOnce();
+        return;
+      } catch (retryErr) {
+        const details =
+          op.path === 'config' && op.docId === 'hostel' && op.data
+            ? describeConfigRuleViolations(op.data)
+            : undefined;
+        handleFirestoreError(retryErr, OperationType.WRITE, `${op.path}/${op.docId}`, details);
+      }
+    }
+    const details =
+      op.path === 'config' && op.docId === 'hostel' && op.data
+        ? describeConfigRuleViolations(op.data)
+        : undefined;
+    handleFirestoreError(singleErr, OperationType.WRITE, `${op.path}/${op.docId}`, details);
+  }
+}
+
 async function commitRawBatches(ops: SyncOp[]): Promise<void> {
   if (ops.length === 0) return;
   const CHUNK = 400;
@@ -1540,22 +2390,10 @@ async function commitRawBatches(ops: SyncOp[]): Promise<void> {
     } catch (err) {
       if (slice.length > 1) {
         for (const op of slice) {
-          const ref = doc(db, op.path, op.docId);
-          try {
-            if (op.type === 'set' && op.data) {
-              await setDoc(ref, op.data);
-            } else if (op.type === 'update' && op.data) {
-              await updateDoc(ref, op.data);
-            } else if (op.type === 'delete') {
-              await deleteDoc(ref);
-            }
-          } catch (singleErr) {
-            handleFirestoreError(singleErr, OperationType.WRITE, `${op.path}/${op.docId}`);
-          }
+          await commitSingleOpWithDiagnostics(op);
         }
       } else {
-        const batchPath = `${slice[0].path}/${slice[0].docId}`;
-        handleFirestoreError(err, OperationType.WRITE, batchPath || 'batch');
+        await commitSingleOpWithDiagnostics(slice[0]);
       }
     }
   }
@@ -1672,14 +2510,14 @@ export function buildCloudDiffOps(
       'payments',
       prev.pays,
       next.pays,
-      (p) => stripUndefined({ ...enrichOwner(p, studentsById) }),
+      (p) => sanitizePaymentForCloud(p, studentsById),
       false
     );
     diffCollection(
       'pendingPayments',
       prev.pend,
       next.pend,
-      (p) => stripUndefined({ ...enrichOwner(p, studentsById) }),
+      (p) => sanitizePendingPaymentForCloud(p, studentsById),
       true
     );
     diffCollection(
@@ -1691,7 +2529,7 @@ export function buildCloudDiffOps(
     );
     diffCollection('expenses', prev.exp, next.exp, (e) => stripUndefined({ ...e }), false);
     diffCollection('stays', prev.stays, next.stays, (h) => stripUndefined({ ...h }), false);
-    diffCollection('journal', prev.journal, next.journal, (j) => stripUndefined({ ...j }), false);
+    diffCollection('journal', prev.journal, next.journal, (j) => sanitizeJournalForCloud(j), false);
     diffCollection(
       'reconciliations',
       prev.reconciliations,
@@ -1773,6 +2611,65 @@ export function buildCloudDiffOps(
       (ev) => stripUndefined({ ...ev }),
       true
     );
+    diffCollection(
+      'awardCategories',
+      prev.awardCategories || [],
+      next.awardCategories || [],
+      sanitizeAwardCategoryForCloud,
+      true
+    );
+    diffCollection(
+      'slides',
+      prev.slides || [],
+      next.slides || [],
+      sanitizeSlideForCloud,
+      true
+    );
+    {
+      const structuralNomineeChange =
+        !shallowJsonEq(prev.students, next.students) ||
+        !shallowJsonEq(prev.rooms, next.rooms) ||
+        !shallowJsonEq(prev.sems, next.sems) ||
+        prev.cfg.sid !== next.cfg.sid ||
+        prev.cfg.sem !== next.cfg.sem ||
+        prev.cfg.awardsEnabled !== next.cfg.awardsEnabled ||
+        !shallowJsonEq(prev.awardNominees || [], next.awardNominees || []);
+      if (structuralNomineeChange) {
+        const oldNom = prev.awardNominees || [];
+        const newNom =
+          next.awardNominees && !shallowJsonEq(oldNom, next.awardNominees)
+            ? next.awardNominees
+            : buildAwardNominees(next, oldNom);
+        diffCollection(
+          'awardNominees',
+          oldNom,
+          newNom,
+          sanitizeAwardNomineeForCloud,
+          true
+        );
+      }
+    }
+    diffCollection(
+      'awardVotes',
+      prev.awardVotes || [],
+      next.awardVotes || [],
+      sanitizeAwardVoteForCloud,
+      true
+    );
+    diffCollection(
+      'awardWinners',
+      prev.awardWinners || [],
+      next.awardWinners || [],
+      sanitizeAwardWinnerForCloud,
+      true
+    );
+    diffCollection(
+      'serviceReviews',
+      prev.serviceReviews || [],
+      next.serviceReviews || [],
+      sanitizeServiceReviewForCloud,
+      true
+    );
     // Admin notifications diff (strictly admin role; read updates use targeted update patch)
     {
       const prevAdminNotifs = (prev.notifications || []).filter(
@@ -1796,6 +2693,19 @@ export function buildCloudDiffOps(
           pushOp('delete', 'notifications', id);
         }
       }
+
+      // Also push newly created resident-targeted notifications (e.g. admin-sent late payment reminders)
+      const prevResNotifIds = new Set(
+        (prev.notifications || [])
+          .filter((n) => n.recipientRole === 'resident')
+          .map((n) => n.id)
+      );
+      (next.notifications || [])
+        .filter((n) => n.recipientRole === 'resident' && !prevResNotifIds.has(n.id))
+        .forEach((n) => {
+          const enriched = n.sid ? enrichOwner({ ...n, sid: n.sid }, studentsById) : n;
+          pushOp('set', 'notifications', n.id, stripUndefined({ ...enriched }));
+        });
     }
 
     if (next.log.length > prev.log.length) {
@@ -1826,7 +2736,7 @@ export function buildCloudDiffOps(
           'set',
           'pendingPayments',
           p.id,
-          stripUndefined({
+          sanitizePendingPaymentForCloud({
             ...p,
             ownerUid: user.uid,
             ownerEmail: email,
@@ -1882,6 +2792,8 @@ export function buildCloudDiffOps(
             ownerUid: user.uid,
             ownerEmail: email,
             status: 'Submitted',
+            inspectionMode:
+              insp.type === 'check_out' ? 'checkout_request' : 'resident_checkin',
           })
         );
       }
@@ -1918,6 +2830,67 @@ export function buildCloudDiffOps(
         }),
       true
     );
+
+    // Resident End-of-Year Award Votes (own votes only)
+    {
+      const oldVotesMap = new Map((prev.awardVotes || []).map((v) => [v.id, v]));
+      const newVotesMap = new Map((next.awardVotes || []).map((v) => [v.id, v]));
+      for (const [id, v] of newVotesMap.entries()) {
+        const oldV = oldVotesMap.get(id);
+        if (!oldV || !shallowJsonEq(oldV, v)) {
+          pushOp(
+            'set',
+            'awardVotes',
+            id,
+            sanitizeAwardVoteForCloud({
+              ...v,
+              voterUid: user.uid,
+              voterEmail: email,
+              createdAt: oldV ? oldV.createdAt : v.createdAt,
+            })
+          );
+        }
+      }
+      for (const id of oldVotesMap.keys()) {
+        if (!newVotesMap.has(id)) {
+          pushOp('delete', 'awardVotes', id);
+        }
+      }
+    }
+
+    // Resident Yearly Service Review (own review only; preserve adminStatus/adminNotes on update)
+    {
+      const oldRevMap = new Map((prev.serviceReviews || []).map((r) => [r.id, r]));
+      const newRevMap = new Map((next.serviceReviews || []).map((r) => [r.id, r]));
+      for (const [id, r] of newRevMap.entries()) {
+        const oldR = oldRevMap.get(id);
+        if (!oldR || !shallowJsonEq(oldR, r)) {
+          const safeReview: ServiceReview = oldR
+            ? {
+                ...r,
+                sid: oldR.sid,
+                ownerUid: user.uid,
+                ownerEmail: email,
+                createdAt: oldR.createdAt,
+                adminStatus: oldR.adminStatus,
+                adminNotes: oldR.adminNotes,
+              }
+            : {
+                ...r,
+                ownerUid: user.uid,
+                ownerEmail: email,
+                adminStatus: 'New',
+                adminNotes: undefined,
+              };
+          pushOp('set', 'serviceReviews', id, sanitizeServiceReviewForCloud(safeReview));
+        }
+      }
+      for (const id of oldRevMap.keys()) {
+        if (!newRevMap.has(id)) {
+          pushOp('delete', 'serviceReviews', id);
+        }
+      }
+    }
 
     // Resident notifications (create owned, update read-only, delete owned)
     {
@@ -2008,12 +2981,44 @@ async function executeSyncOpsInternal(
 ): Promise<ExecuteSyncResult> {
   const { forceOverwriteKeys = new Set<string>(), queueIfOffline = true } = options;
 
-  // Re-sanitize queued config/hostel ops so stale localStorage queue items also obey firestore.rules
-  const ops = rawOps.map((op) =>
-    op.path === 'config' && op.docId === 'hostel' && op.type === 'set' && op.data
-      ? { ...op, data: sanitizeConfigForCloud(op.data as unknown as HostelConfig) }
-      : op
-  );
+  // Re-sanitize queued ops so stale localStorage queue items also obey firestore.rules
+  const ops = rawOps.map((op) => {
+    if (op.type !== 'set' || !op.data) return op;
+    if (op.path === 'config' && op.docId === 'hostel') {
+      return { ...op, data: sanitizeConfigForCloud(op.data as unknown as HostelConfig) };
+    }
+    if (op.path === 'residents') {
+      return { ...op, data: sanitizeResidentForCloud(op.data as unknown as Resident) };
+    }
+    if (op.path === 'awardCategories') {
+      return { ...op, data: sanitizeAwardCategoryForCloud(op.data as unknown as AwardCategory) };
+    }
+    if (op.path === 'awardNominees') {
+      return { ...op, data: sanitizeAwardNomineeForCloud(op.data as unknown as AwardNominee) };
+    }
+    if (op.path === 'awardVotes') {
+      return { ...op, data: sanitizeAwardVoteForCloud(op.data as unknown as AwardVote) };
+    }
+    if (op.path === 'awardWinners') {
+      return { ...op, data: sanitizeAwardWinnerForCloud(op.data as unknown as AwardWinner) };
+    }
+    if (op.path === 'serviceReviews') {
+      return { ...op, data: sanitizeServiceReviewForCloud(op.data as unknown as ServiceReview) };
+    }
+    if (op.path === 'inventoryInspections') {
+      return {
+        ...op,
+        data: sanitizeInspectionForCloud(op.data as unknown as InventoryInspection),
+      };
+    }
+    if (op.path === 'slides') {
+      return {
+        ...op,
+        data: sanitizeSlideForCloud(op.data as unknown as BannerSlide),
+      };
+    }
+    return op;
+  });
 
   if (ops.length === 0) {
     return {
@@ -2353,4 +3358,45 @@ export async function deleteCloudDoc(path: string, id: string): Promise<void> {
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `${path}/${id}`);
   }
+}
+
+/**
+ * Updates cached baseline entries for `slides/*` after a real-time listener snapshot.
+ */
+export function syncSlidesBaseline(slides: BannerSlide[]): void {
+  const baseline = { ...loadCloudBaseline() };
+  for (const key of Object.keys(baseline)) {
+    if (key.startsWith('slides/')) {
+      delete baseline[key];
+    }
+  }
+  (slides || []).forEach((sl) => {
+    const norm = normalizeComparable(sanitizeSlideForCloud(sl));
+    if (norm) {
+      baseline[docBaselineKey('slides', sl.id)] = norm;
+    }
+  });
+  saveCloudBaseline(baseline);
+}
+
+/**
+ * Real-time listener so residents & admins immediately see newly uploaded,
+ * reordered, or removed slideshow pictures without needing a manual reload.
+ */
+export function subscribeToSlides(
+  onUpdate: (slides: BannerSlide[]) => void
+): () => void {
+  const q = query(collection(db, 'slides'), limit(30));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const next = snap.docs
+        .map((d) => d.data() as BannerSlide)
+        .sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
+      onUpdate(next);
+    },
+    () => {
+      // Non-blocking: ignore transient listener errors and retain cached slides
+    }
+  );
 }

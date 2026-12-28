@@ -6,6 +6,7 @@ import {
   BedDouble,
   AlertTriangle,
   BarChart3,
+  FileSpreadsheet,
   Settings,
   LogOut,
   Plus,
@@ -29,11 +30,15 @@ import {
   Bell,
   Menu,
   X,
+  Eye,
+  Trophy,
+  Images,
+  DoorOpen,
+  ChevronRight,
+  CalendarClock,
 } from 'lucide-react';
 import {
   PLAN_SHORT,
-  addDays,
-  addMonths,
   fmtMoney,
   parseAcademicYearFromStage,
   stageFromAcademicYear,
@@ -42,12 +47,18 @@ import {
   waLink,
 } from '../lib/constants';
 import {
-  getReminderItems,
   getResidentFinancials,
   getRoomOccupantsOnDate,
   postJournal,
   runReconciliation,
 } from '../lib/ledger';
+import { getLatePaymentStatus } from '../lib/paymentTimeframes';
+import {
+  buildAwardNominees,
+  getEffectiveAwardCategories,
+  getResidentSemesterStayDetails,
+  haveAwardNomineeListsDiverged,
+} from '../lib/awards';
 import { downloadJson, listBackups } from '../lib/storage';
 import type {
   ApplicationRecord,
@@ -62,6 +73,7 @@ import type {
   SyncOutcome,
 } from '../types';
 import { AccountsView } from './AccountsView';
+import { ReportsView } from './ReportsView';
 import {
   CredentialsModal,
   DamageFormModal,
@@ -74,11 +86,13 @@ import {
   StayFormModal,
 } from './FinancialModals';
 import { CustomizationPanel } from './CustomizationPanel';
-import { GreetingBanner, GreetingManagerView } from './GreetingsView';
+import { GreetingManagerView } from './GreetingsView';
 import { InventoryAssetsView } from './InventoryAssetsView';
 import { CalendarEventsView } from './CalendarEventsView';
+import { EndOfYearAwardsView } from './EndOfYearAwardsView';
 import { NotificationBellButton, NotificationsPanel } from './NotificationsCenter';
 import {
+  buildManualLateReminderNotification,
   deliverBrowserNotification,
   generateRoleNotifications,
   loadNotificationPrefs,
@@ -88,6 +102,27 @@ import { ReceiptModal } from './ReceiptModal';
 import { ResidentDetailModal } from './ResidentDetailModal';
 import { SettingsPanel } from './SettingsPanel';
 import { CloudStatusBadge, PWAInstallButton, type CloudSyncState } from './PWAControls';
+import { MobileHeaderMenu } from './MobileHeaderMenu';
+import { BannerSlideshow, SlideshowManagerModal } from './BannerSlideshow';
+import { SemesterManagerModal } from './SemesterManagerModal';
+import {
+  getExpiredUnreservedResidents,
+  getReservationGraceStatus,
+  isResidentReserved,
+  releaseExpiredUnreservedRooms,
+  resolveCurrentTermInfo,
+} from '../lib/semester';
+import { SampleResidentCard } from './SampleResidentCard';
+import { SampleResidentPortalView } from './SampleResidentPortalView';
+import {
+  approveSamplePendingPayment,
+  getSampleSandboxSummary,
+  loadSampleSandbox,
+  resetSampleSandbox,
+  saveSampleSandbox,
+  type SampleSandboxData,
+  type SampleScenario,
+} from '../lib/sampleResidentSandbox';
 import {
   BrandLogo,
   Button,
@@ -109,7 +144,9 @@ type AdminTab =
   | 'damages'
   | 'inventory'
   | 'accounts'
+  | 'reports'
   | 'calendar'
+  | 'awards'
   | 'notifications'
   | 'greetings'
   | 'customize'
@@ -164,8 +201,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [resFilter, setResFilter] = useState<
-    'all' | 'defaulter' | 'part' | 'paid' | 'former'
+    'all' | 'yearplus' | 'reserved' | 'defaulter' | 'part' | 'paid' | 'former'
   >('all');
+  const [autoOpenCheckoutResidentId, setAutoOpenCheckoutResidentId] = useState<string | null>(null);
+  const [approvingPayId, setApprovingPayId] = useState<string | null>(null);
   const [paySubTab, setPaySubTab] = useState<'pending' | 'approved' | 'rejected'>('pending');
   const [roomDate, setRoomDate] = useState(today());
 
@@ -250,6 +289,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     state.inventoryInspections?.length,
     state.maintenanceTasks?.length,
     state.consumables?.length,
+    state.cfg.lead,
+    state.cfg.planTimeframes,
   ]);
 
   // Management drawers
@@ -260,12 +301,109 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   const [regNotes, setRegNotes] = useState<Record<string, string>>({});
   const [yearAdvanceOpen, setYearAdvanceOpen] = useState(false);
   const [yearAdvanceSelection, setYearAdvanceSelection] = useState<Record<string, boolean>>({});
-  const [semEndOpen, setSemEndOpen] = useState(false);
+  const [semesterModalOpen, setSemesterModalOpen] = useState(false);
+  const [semesterModalMode, setSemesterModalMode] = useState<'edit' | 'rollover'>('edit');
+  const [slidesModalOpen, setSlidesModalOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [confirmSampleOpen, setConfirmSampleOpen] = useState(false);
+  const [samplePortalOpen, setSamplePortalOpen] = useState(false);
+  const [sampleSandbox, setSampleSandbox] = useState<SampleSandboxData>(() =>
+    loadSampleSandbox(state)
+  );
   const [rejectTarget, setRejectTarget] = useState<PendingPayment | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+
+  // Keep live hostel config/events/greetings/slides/templates mirrored into sample sandbox
+  useEffect(() => {
+    setSampleSandbox((prev) => {
+      const next: SampleSandboxData = {
+        ...prev,
+        state: {
+          ...prev.state,
+          cfg: {
+            ...state.cfg,
+            rc: prev.state.cfg.rc,
+            un: prev.state.cfg.un,
+            je: prev.state.cfg.je,
+          },
+          rateHistory: state.rateHistory || [],
+          hostelEvents: state.hostelEvents || [],
+          greetings: state.greetings || [],
+          slides: state.slides || [],
+          inventoryTemplates:
+            state.inventoryTemplates && state.inventoryTemplates.length > 0
+              ? state.inventoryTemplates
+              : prev.state.inventoryTemplates,
+          awardCategories: state.awardCategories,
+          awardWinners: state.awardWinners,
+        },
+      };
+      return next;
+    });
+  }, [state.cfg, state.rateHistory, state.hostelEvents, state.greetings, state.slides, state.inventoryTemplates, state.awardCategories, state.awardWinners]);
+
+  // Keep PII-free awardNominees directory (including synced photos & names) aligned with registered accounts
+  useEffect(() => {
+    if (cloudEmail && !cloudIsAdmin) return;
+    if (state.students.length === 0) return;
+    const derived = buildAwardNominees(state, state.awardNominees);
+    if (haveAwardNomineeListsDiverged(derived, state.awardNominees || [])) {
+      updateState((d) => {
+        d.awardNominees = buildAwardNominees(d, d.awardNominees);
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.students, state.rooms, state.sems, state.cfg.sid, cloudEmail, cloudIsAdmin]);
+
+  const sampleSummary = useMemo(
+    () => getSampleSandboxSummary(sampleSandbox),
+    [sampleSandbox]
+  );
+
+  const handleUpdateSampleSandbox = (fn: (draft: HostelState) => void): boolean => {
+    try {
+      setSampleSandbox((prev) => {
+        const cloned: HostelState = JSON.parse(JSON.stringify(prev.state));
+        fn(cloned);
+        const next: SampleSandboxData = {
+          ...prev,
+          updatedAt: new Date().toISOString(),
+          state: cloned,
+        };
+        saveSampleSandbox(next);
+        return next;
+      });
+      return true;
+    } catch {
+      notify('Could not update sample preview state.', 'error');
+      return false;
+    }
+  };
+
+  const handleChangeSampleScenario = (scenario: SampleScenario) => {
+    const next = resetSampleSandbox(state, scenario);
+    setSampleSandbox(next);
+    notify(
+      `Sample resident switched to "${getSampleSandboxSummary(next).scenarioMeta.label}".`,
+      'info'
+    );
+  };
+
+  const handleResetSampleSandbox = () => {
+    const next = resetSampleSandbox(state, sampleSandbox.scenario);
+    setSampleSandbox(next);
+    notify('Sample resident sandbox reset cleanly.', 'success');
+  };
+
+  const handleApproveSamplePending = () => {
+    setSampleSandbox((prev) => approveSamplePendingPayment(prev, state));
+    notify('Sample payment approved inside sandbox only.', 'success');
+  };
+
+  const handleOpenSamplePortal = () => {
+    setSamplePortalOpen(true);
+  };
 
   // Quick Semester / Rates / Settings drafts
   const [rateS, setRateS] = useState(String(state.cfg.rS));
@@ -370,7 +508,85 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     return pays + stays;
   }, [state.pays, state.stays]);
 
-  const reminders = useMemo(() => getReminderItems(state), [state]);
+  const reminders = useMemo(() => {
+    const items: Array<{
+      resident: Resident;
+      dueDate: string;
+      graceEndDate: string;
+      amount: number;
+      label: string;
+      missedMonths: string[];
+      timeframeSummary: string;
+      days: number;
+      daysPastGrace: number;
+      kind: 'overdue' | 'grace' | 'today' | 'upcoming';
+      key: string;
+    }> = [];
+    const leadDays = Math.max(1, Number(state.cfg.lead) || 3);
+
+    for (const s of state.students) {
+      if (s.former || s.suspended) continue;
+      const late = getLatePaymentStatus(state, s);
+      if (late.missedItems.length > 0) {
+        const oldest = late.missedItems[0];
+        const bucket = Math.floor(late.maxDaysLate / Math.max(1, late.repeatReminderDays));
+        const key = `${s.id}|${oldest.date}|overdue|${bucket}`;
+        if (state.rem.includes(key)) continue;
+        items.push({
+          resident: s,
+          dueDate: oldest.date,
+          graceEndDate: oldest.graceEndDate,
+          amount: late.totalLateAmount,
+          label:
+            late.missedItems.length === 1
+              ? oldest.label
+              : `${late.missedItems.length} overdue periods`,
+          missedMonths: late.missedMonthLabels,
+          timeframeSummary: late.timeframeSummary,
+          days: oldest.daysUntilDue,
+          daysPastGrace: late.maxDaysLate,
+          kind: 'overdue',
+          key,
+        });
+      } else if (late.graceItems.length > 0) {
+        const g = late.graceItems[0];
+        const key = `${s.id}|${g.date}|grace`;
+        if (state.rem.includes(key)) continue;
+        items.push({
+          resident: s,
+          dueDate: g.date,
+          graceEndDate: g.graceEndDate,
+          amount: g.amountRemaining,
+          label: g.label,
+          missedMonths: [],
+          timeframeSummary: late.timeframeSummary,
+          days: g.daysUntilDue,
+          daysPastGrace: 0,
+          kind: 'grace',
+          key,
+        });
+      } else if (late.nextUnpaid && late.nextUnpaid.daysUntilDue >= 0 && late.nextUnpaid.daysUntilDue <= leadDays) {
+        const n = late.nextUnpaid;
+        const kind = n.daysUntilDue === 0 ? 'today' : 'upcoming';
+        const key = `${s.id}|${n.date}|${kind}`;
+        if (state.rem.includes(key)) continue;
+        items.push({
+          resident: s,
+          dueDate: n.date,
+          graceEndDate: n.graceEndDate,
+          amount: n.amountRemaining,
+          label: n.label,
+          missedMonths: [],
+          timeframeSummary: late.timeframeSummary,
+          days: n.daysUntilDue,
+          daysPastGrace: 0,
+          kind,
+          key,
+        });
+      }
+    }
+    return items;
+  }, [state]);
   const openRequests = useMemo(
     () => state.req.filter((r) => r.st === 'Open'),
     [state.req]
@@ -387,16 +603,31 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     [state.apps]
   );
   const recon = useMemo(() => runReconciliation(state), [state]);
+  const holidayGrace = useMemo(() => getReservationGraceStatus(state.cfg), [state.cfg]);
+  const expiredUnreserved = useMemo(
+    () => getExpiredUnreservedResidents(state),
+    [state]
+  );
   const backupDue =
     !state.cfg.lastDl ||
     (Date.now() - new Date(state.cfg.lastDl).getTime()) / 86400000 > 7;
+
+  const targetNextSemId = (Number(state.cfg.sid) || 1) + 1;
 
   const filteredResidents = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = resFilter === 'former' ? state.students.filter((s) => s.former) : activeResidents;
     return list
-      .map((s) => ({ s, fin: getResidentFinancials(state, s) }))
-      .filter(({ s, fin }) => {
+      .map((s) => ({
+        s,
+        fin: getResidentFinancials(state, s),
+        stay: getResidentSemesterStayDetails(s, state),
+      }))
+      .filter(({ s, fin, stay }) => {
+        if (resFilter === 'yearplus' && stay.semestersStayed < 2) return false;
+        if (resFilter === 'reserved' && !isResidentReserved(s, targetNextSemId)) {
+          return false;
+        }
         if (resFilter === 'defaulter' && !fin.isDefaulter) return false;
         if (resFilter === 'part' && fin.status !== 'Part paid') return false;
         if (resFilter === 'paid' && fin.status !== 'Paid up' && fin.status !== 'Credit')
@@ -411,7 +642,31 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         );
       })
       .sort((a, b) => Number(b.fin.isDefaulter) - Number(a.fin.isDefaulter));
-  }, [state, activeResidents, resFilter, search]);
+  }, [state, activeResidents, resFilter, search, targetNextSemId]);
+
+  const reservedNextSemCount = useMemo(
+    () => activeResidents.filter((s) => isResidentReserved(s, targetNextSemId)).length,
+    [activeResidents, targetNextSemId]
+  );
+
+  const pendingCheckoutRequestsCount = useMemo(
+    () =>
+      (state.inventoryInspections || []).filter(
+        (i) =>
+          i.type === 'check_out' &&
+          i.inspectionMode === 'checkout_request' &&
+          i.status !== 'Resolved'
+      ).length,
+    [state.inventoryInspections]
+  );
+
+  const yearPlusCount = useMemo(
+    () =>
+      activeResidents.filter(
+        (s) => getResidentSemesterStayDetails(s, state).semestersStayed >= 2
+      ).length,
+    [activeResidents, state]
+  );
 
   const selectedResident = useMemo(
     () => state.students.find((s) => s.id === selectedResidentId) || null,
@@ -419,76 +674,182 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   );
 
   // Atomic payment approval from pending verification queue
-  const approvePendingPayment = (p: PendingPayment) => {
+  const approvePendingPayment = async (p: PendingPayment) => {
+    if (approvingPayId) return;
     const resident = state.students.find((s) => s.id === p.sid);
-    if (!resident) return;
-
-    const dup = state.pays.some(
-      (x) => !x.rev && x.ref.toLowerCase() === p.ref.toLowerCase()
-    );
-    if (dup) {
-      notify('Duplicate transaction reference detected — cannot approve twice.', 'error');
+    if (!resident) {
+      notify(
+        'Cannot approve: matching resident profile was not found. Refresh or pull cloud records first.',
+        'error'
+      );
       return;
     }
 
+    const amtNum = Math.round(Number(p.amt) * 100) / 100;
+    if (!Number.isFinite(amtNum) || amtNum <= 0) {
+      notify('Cannot approve: payment amount must be greater than zero.', 'error');
+      return;
+    }
+
+    const cleanPendingRef = String(p.ref || '').trim();
+    const dup =
+      cleanPendingRef.length > 0 &&
+      cleanPendingRef !== '-' &&
+      state.pays.some(
+        (x) =>
+          !x.rev &&
+          typeof x.ref === 'string' &&
+          x.ref.trim().toLowerCase() === cleanPendingRef.toLowerCase()
+      );
+    if (dup) {
+      notify(
+        `Duplicate transaction reference (${cleanPendingRef}) detected — cannot approve twice.`,
+        'error'
+      );
+      return;
+    }
+
+    setApprovingPayId(p.id);
     let created: Payment | null = null;
-    const ok = updateState((d) => {
-      const idx = d.pend.findIndex((x) => x.id === p.id && x.status === 'Pending');
-      if (idx === -1) return;
-      d.pend.splice(idx, 1);
+    let foundPending = false;
+    try {
+      const mutate = (d: HostelState) => {
+        const idx = d.pend.findIndex(
+          (x) => x.id === p.id && (!x.status || x.status === 'Pending')
+        );
+        if (idx === -1) return;
+        foundPending = true;
+        d.pend.splice(idx, 1);
 
-      d.cfg.rc += 1;
-      const rc = `TNCTY-${String(d.cfg.rc).padStart(5, '0')}`;
-      const payId = `p_${uid()}`;
-      const creditAcc =
-        p.type === 'damage' ? '1200' : p.type === 'advance' ? '2000' : '1100';
+        const nextRcNum = (Number(d.cfg.rc) || 0) + 1;
+        d.cfg.rc = nextRcNum;
+        const rc = `TNCTY-${String(nextRcNum).padStart(5, '0')}`;
+        const payId = `p_${uid()}`;
+        const safeDate =
+          typeof p.date === 'string' && p.date.trim() ? p.date.trim().slice(0, 20) : today();
+        const safeMethod =
+          String(p.method || 'Mobile Money').trim().slice(0, 60) || 'Mobile Money';
+        const safePeriod =
+          String(p.periodLabel || d.cfg.sem || 'Rental payment').trim().slice(0, 120) ||
+          'Rental payment';
+        const safeRef = cleanPendingRef.slice(0, 120) || rc;
+        const safeNote = String(p.note || `${safeMethod} · ${safeRef}`).slice(0, 500);
+        const safeType: PaymentPurpose =
+          p.type === 'damage' ||
+          p.type === 'advance' ||
+          p.type === 'refund' ||
+          p.type === 'reservation'
+            ? p.type
+            : 'rent';
 
-      const je = postJournal(d, {
-        date: p.date,
-        description: `Approved ${p.type} payment ${rc} · ${resident.name}`,
-        sourceType:
-          p.type === 'damage'
-            ? 'damage_payment'
-            : p.type === 'advance'
-              ? 'advance_payment'
-              : 'rental_payment',
-        sourceId: payId,
-        postedBy: 'Administrator',
-        lines: [
-          { accountCode: '1000', debit: p.amt, credit: 0, residentId: resident.id, note: p.ref },
-          { accountCode: creditAcc, debit: 0, credit: p.amt, residentId: resident.id, note: p.periodLabel },
-        ],
-      });
+        const isRefund = safeType === 'refund';
+        const creditAcc =
+          safeType === 'damage'
+            ? '1200'
+            : safeType === 'advance'
+              ? '2000'
+              : safeType === 'reservation'
+                ? '4300'
+                : '1100';
 
-      const payment: Payment = {
-        id: payId,
-        rc,
-        sid: resident.id,
-        sem: d.cfg.sid,
-        type: p.type,
-        date: p.date,
-        amt: p.amt,
-        method: p.method,
-        ref: p.ref,
-        note: p.note,
-        periodLabel: p.periodLabel,
-        allocations: p.allocations,
-        journalId: je.id,
-        by: 'Administrator',
+        const je = postJournal(d, {
+          date: safeDate,
+          description: isRefund
+            ? `Approved refund ${rc} · ${resident.name}`
+            : safeType === 'reservation'
+              ? `Approved non-refundable room reservation fee ${rc} · ${resident.name}`
+              : `Approved ${safeType} payment ${rc} · ${resident.name}`,
+          sourceType: isRefund
+            ? 'refund'
+            : safeType === 'damage'
+              ? 'damage_payment'
+              : safeType === 'advance'
+                ? 'advance_payment'
+                : safeType === 'reservation'
+                  ? 'reservation_fee'
+                  : 'rental_payment',
+          sourceId: payId,
+          postedBy: 'Administrator',
+          lines: isRefund
+            ? [
+                { accountCode: '1100', debit: amtNum, credit: 0, residentId: resident.id, note: safePeriod },
+                { accountCode: '1000', debit: 0, credit: amtNum, residentId: resident.id, note: safeRef },
+              ]
+            : [
+                { accountCode: '1000', debit: amtNum, credit: 0, residentId: resident.id, note: safeRef },
+                { accountCode: creditAcc, debit: 0, credit: amtNum, residentId: resident.id, note: safePeriod },
+              ],
+        });
+
+        if (safeType === 'reservation') {
+          const targetRes = d.students.find((x) => x.id === resident.id);
+          if (targetRes) {
+            targetRes.ren = { st: 'Space reserved', at: safeDate };
+            targetRes.leaving = false;
+            targetRes.reservationFeePaidSemId = (Number(d.cfg.sid) || 1) + 1;
+            targetRes.reservationFeeAmount = amtNum;
+            targetRes.reservationFeePaidAt = safeDate;
+          }
+        }
+
+        const payment: Payment = {
+          id: payId,
+          rc,
+          sid: resident.id,
+          ...(resident.ownerUid ? { ownerUid: resident.ownerUid } : {}),
+          ...(resident.email ? { ownerEmail: resident.email.toLowerCase() } : {}),
+          sem: Math.max(1, Number(d.cfg.sid) || 1),
+          type: safeType,
+          date: safeDate,
+          amt: amtNum,
+          method: safeMethod,
+          ref: safeRef,
+          note: safeNote,
+          periodLabel: safePeriod,
+          allocations: p.allocations,
+          journalId: je.id,
+          by: 'Administrator',
+        };
+        d.pays.push(payment);
+        d.log.push({
+          t: new Date().toISOString(),
+          m: `Pending payment approved ${rc}: ${fmtMoney(amtNum, d.cfg.cur)} (${resident.name})`,
+          actor: 'Administrator',
+          cat: 'Finance',
+        });
+        created = payment;
       };
-      d.pays.push(payment);
-      d.log.push({
-        t: new Date().toISOString(),
-        m: `Pending payment approved ${rc}: ${fmtMoney(p.amt, d.cfg.cur)} (${resident.name})`,
-        actor: 'Administrator',
-        cat: 'Finance',
-      });
-      created = payment;
-    });
 
-    if (ok && created) {
-      notify('Payment approved, ledger posted & receipt issued.', 'success');
+      const outcome = updateStateAndSync
+        ? await updateStateAndSync(mutate)
+        : {
+            localOk: updateState(mutate),
+            cloudStatus: 'local_only' as const,
+            message: 'Saved locally.',
+          };
+
+      if (!outcome.localOk) {
+        notify(outcome.message || 'Could not approve payment.', 'error');
+        return;
+      }
+      if (!foundPending || !created) {
+        notify('This payment submission is no longer pending (it may already be approved or rejected).', 'info');
+        return;
+      }
+
+      if (outcome.cloudStatus === 'error') {
+        notify(
+          `Approved locally, but cloud sync reported: ${outcome.message}`,
+          'error'
+        );
+      } else if (outcome.cloudStatus === 'queued') {
+        notify('Payment approved, receipt issued & queued to sync when online.', 'success');
+      } else {
+        notify('Payment approved, ledger posted & receipt issued.', 'success');
+      }
       setReceiptPayment(created);
+    } finally {
+      setApprovingPayId(null);
     }
   };
 
@@ -611,7 +972,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       .filter((c) => yearAdvanceSelection[c.resident.id])
       .map((c) => c.resident.id);
     if (selectedIds.length === 0) {
-      notify('Select at least one student to advance.', 'info');
+      notify('Select at least one student to queue year confirmation.', 'info');
       return;
     }
     const ok = updateState((d) => {
@@ -622,15 +983,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         const curYr = target.academicYear ?? parseAcademicYearFromStage(target.stg);
         if (!curYr || curYr >= 5) continue;
         const nextYr = (curYr + 1) as 2 | 3 | 4 | 5;
-        target.academicYear = nextYr;
-        target.stg = stageFromAcademicYear(nextYr);
-        target.academicYearUpdatedAt = today();
+        target.yearConfirmationPending = true;
+        target.yearRolloverFromYear = curYr as 1 | 2 | 3 | 4;
+        target.yearRolloverToYear = nextYr;
+        target.yearConfirmationStatus = 'pending';
         count += 1;
       }
       if (count > 0) {
         d.log.push({
           t: new Date().toISOString(),
-          m: `Annual academic year advancement completed for ${count} student(s).`,
+          m: `Queued student academic year confirmation for ${count} student(s) (cohort tags held until confirmed).`,
           actor: 'Administrator',
           cat: 'Resident',
         });
@@ -638,114 +1000,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     });
     if (ok) {
       setYearAdvanceOpen(false);
-      notify(`Advanced academic year for ${selectedIds.length} student(s).`, 'success');
-    }
-  };
-
-  const handleRollSemester = () => {
-    const newStart = addDays(state.cfg.end, 14);
-    const newEnd = addMonths(newStart, 4);
-    const ok = updateState((d) => {
-      const closedSemName = d.cfg.sem;
-      const closedSid = d.cfg.sid;
-      d.sems.push({
-        sid: closedSid,
-        name: closedSemName,
-        start: d.cfg.start,
-        end: d.cfg.end,
-        closed: today(),
-      });
-      const nextSid = closedSid + 1;
-      const nextSemName = `Semester ${nextSid}`;
-      d.students
-        .filter((s) => !s.former)
-        .forEach((s) => {
-          const fin = getResidentFinancials(d, s);
-          const rm = d.rooms.find((r) => r.id === s.room);
-          const owed = fin.outstandingBalance > 0.5 || fin.damageOutstanding > 0.5;
-          const clearance: 'Cleared' | 'Outstanding Balance' = owed
-            ? 'Outstanding Balance'
-            : 'Cleared';
-          const hist = [...(s.stayHistory || [])];
-          const existingIdx = hist.findIndex((h) => h.semId === closedSid && !h.departureDate);
-          if (existingIdx >= 0) {
-            hist[existingIdx] = {
-              ...hist[existingIdx],
-              endDate: today(),
-              departureDate: today(),
-              clearanceStatus: clearance,
-            };
-          } else {
-            hist.push({
-              id: uid(),
-              semId: closedSid,
-              semName: closedSemName,
-              roomId: s.room,
-              roomName: rm?.name || s.room,
-              plan: s.plan,
-              rentalRate: s.rentalRate,
-              startDate: s.since,
-              endDate: today(),
-              departureDate: today(),
-              clearanceStatus: clearance,
-            });
-          }
-
-          if (s.ren?.st === 'Renewal approved') {
-            const newRate =
-              s.plan === 'strict'
-                ? s.rentalRate
-                : rm && rm.cap > 1
-                  ? d.cfg.rD
-                  : d.cfg.rS;
-            hist.push({
-              id: uid(),
-              semId: nextSid,
-              semName: nextSemName,
-              roomId: s.room,
-              roomName: rm?.name || s.room,
-              plan: s.plan,
-              rentalRate: newRate,
-              startDate: newStart,
-              clearanceStatus: 'Active',
-            });
-            s.stayHistory = hist;
-            s.carry = fin.outstandingBalance;
-            s.carryDue = newStart;
-            s.rentalRate = newRate;
-            delete s.notice;
-            delete s.leave;
-            delete s.ren;
-          } else {
-            s.stayHistory = hist;
-            s.leave = today();
-            s.departureDate = today();
-            s.clearanceStatus = clearance;
-            s.ren = { st: 'Left', at: today() };
-            s.rentalRate = 0;
-            if (owed) {
-              s.leaving = true;
-              s.carry = fin.outstandingBalance;
-            } else {
-              s.former = true;
-            }
-          }
-        });
-      d.cfg.sem = nextSemName;
-      d.cfg.start = newStart;
-      d.cfg.end = newEnd;
-      d.cfg.sid = nextSid;
-      d.rem = [];
-      d.log.push({
-        t: new Date().toISOString(),
-        m: `New semester started: ${nextSemName} (${newStart} to ${newEnd})`,
-        actor: 'Administrator',
-        cat: 'System',
-      });
-    });
-    if (ok) {
-      setSemEndOpen(false);
-      notify('New semester started cleanly.', 'success');
+      notify(
+        `Sent year confirmation prompt to ${selectedIds.length} student(s). Cohort tags stay hidden until each student confirms.`,
+        'success'
+      );
     }
   };
 
@@ -761,7 +1019,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     { id: 'damages', label: 'Damages', icon: <AlertTriangle className="w-4 h-4" /> },
     { id: 'inventory', label: 'Inventory & Assets', icon: <Boxes className="w-4 h-4" /> },
     { id: 'accounts', label: 'Accounts', icon: <BarChart3 className="w-4 h-4" /> },
+    { id: 'reports', label: 'Reports', icon: <FileSpreadsheet className="w-4 h-4" /> },
     { id: 'calendar', label: 'Calendar & Events', icon: <CalendarDays className="w-4 h-4" /> },
+    { id: 'awards', label: 'Awards & Feedback', icon: <Trophy className="w-4 h-4" /> },
     {
       id: 'notifications',
       label: unreadNotifCount > 0 ? `Notifications (${unreadNotifCount})` : 'Notifications',
@@ -801,9 +1061,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       title: 'Accounts & reconciliation',
       subtitle: 'Double-entry ledger, statements, holiday stays, and automated balancing checks.',
     },
+    reports: {
+      title: 'Reports & registers',
+      subtitle: 'Printable annual, semester, holiday business, headcount, resident, and full register reports.',
+    },
     calendar: {
       title: 'Calendar & announcements',
       subtitle: 'Publish official hostel meetings, cleaning schedules, announcements, and academic/exam dates.',
+    },
+    awards: {
+      title: 'End-of-Year Awards & Feedback',
+      subtitle: 'Manage resident voting game percentages and review yearly service suggestions.',
     },
     notifications: {
       title: 'Notifications center',
@@ -895,6 +1163,14 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           <PWAInstallButton variant="dark" />
           <button
             type="button"
+            onClick={handleOpenSamplePortal}
+            className="w-full flex items-center justify-center gap-2 rounded-lg border border-[var(--ui-secondary)]/45 bg-white/8 hover:bg-white/15 px-3 py-2 text-xs font-semibold text-[#F8EBCB] transition-colors cursor-pointer"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            Sample resident app
+          </button>
+          <button
+            type="button"
             onClick={() => {
               setTab('accounts');
             }}
@@ -924,30 +1200,45 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Bar Contract: clean single row */}
-        <header className="sticky top-0 z-20 h-16 bg-[var(--ui-surface)] border-b border-[var(--ui-border)] px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 no-print">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="sticky top-0 z-20 min-h-16 py-2 bg-[var(--ui-sidebar)] text-white px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-3 shadow-[0_6px_22px_-12px_rgba(16,63,61,0.55)] no-print">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation menu"
-              className="lg:hidden p-2 rounded-lg border border-[var(--ui-border-strong)] text-[var(--ui-heading)] hover:bg-[var(--ui-surface-subtle)] cursor-pointer shrink-0"
+              className="lg:hidden w-10 h-10 rounded-full flex items-center justify-center bg-white/14 hover:bg-white/24 border border-white/20 text-white cursor-pointer shrink-0 transition-colors"
             >
               <Menu className="w-4 h-4" />
             </button>
-            <div className="lg:hidden bg-white rounded-lg p-1 border border-[var(--ui-border)] shrink-0">
-              <BrandLogo className="h-7 w-auto" />
-            </div>
-            <div className="min-w-0">
-              <div className="font-display font-semibold text-sm sm:text-base text-[var(--ui-heading)] truncate">
-                {pageTitle[tab].title}
-              </div>
-              <div className="hidden sm:block text-xs text-[var(--ui-muted)] truncate">
-                {pageTitle[tab].subtitle}
-              </div>
-            </div>
+            <button
+              type="button"
+              onClick={() => setTab('customize')}
+              aria-label="Customize appearance and profile photo"
+              className="hidden sm:inline-flex rounded-full ring-2 ring-white/25 hover:ring-[#C6A15B] transition-all cursor-pointer shrink-0"
+            >
+              <ProfileAvatar
+                photo={state.cfg.adminPhoto}
+                name={adminDisplayName}
+                size="sm"
+                className="!border-white/20 !bg-[#E7F2F0] !text-[#103F3D]"
+              />
+            </button>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setTab('overview')}
+            className="min-w-0 flex-1 max-w-md mx-auto rounded-full bg-white/12 hover:bg-white/18 border border-white/18 px-3.5 sm:px-4 py-1.5 flex flex-col items-center justify-center transition-colors cursor-pointer"
+          >
+            <div className="text-[10px] font-semibold tracking-wide text-[#F0D38E] truncate max-w-full leading-tight">
+              {state.cfg.name || 'TENACITY Hostel'} · {state.cfg.semesterStatus === 'holiday' ? 'Holiday' : state.cfg.sem}
+            </div>
+            <div className="font-display font-semibold text-xs sm:text-sm text-white truncate max-w-full leading-tight">
+              {pageTitle[tab].title}
+            </div>
+          </button>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <div className="hidden md:block">
               <CloudStatusBadge
                 syncState={syncState}
@@ -958,13 +1249,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 onOpenConflicts={onOpenConflicts}
               />
             </div>
-            <NotificationBellButton
-              unreadCount={unreadNotifCount}
-              onClick={() => setTab('notifications')}
-            />
+            <div className="hidden sm:inline-flex">
+              <PWAInstallButton variant="dark" compact />
+            </div>
+            <div className="hidden sm:inline-flex">
+              <NotificationBellButton
+                variant="brand"
+                unreadCount={unreadNotifCount}
+                onClick={() => setTab('notifications')}
+              />
+            </div>
             <Button
-              variant="primary"
+              variant="gold"
               size="sm"
+              aria-label="Add resident"
+              title="Add resident"
+              className="hidden sm:inline-flex px-3.5 rounded-full"
               onClick={() => {
                 setEditingResident(null);
                 setAdmitPrefill(null);
@@ -972,29 +1272,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               }}
             >
               <Plus className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Add resident</span>
-              <span className="sm:hidden">Add</span>
+              <span>Add resident</span>
             </Button>
-            <button
-              type="button"
-              onClick={() => setTab('customize')}
-              aria-label="Customize appearance and profile photo"
-              className="lg:hidden rounded-full hover:ring-2 hover:ring-[var(--ui-accent)] cursor-pointer shrink-0"
-            >
-              <ProfileAvatar
-                photo={state.cfg.adminPhoto}
-                name={adminDisplayName}
-                size="sm"
-              />
-            </button>
             <button
               type="button"
               onClick={() => setTab('settings')}
               aria-label="Hostel settings"
-              className={`lg:hidden p-2 rounded-lg border cursor-pointer ${
+              className={`hidden sm:inline-flex lg:hidden w-10 h-10 rounded-full items-center justify-center border cursor-pointer shrink-0 transition-colors ${
                 tab === 'settings'
-                  ? 'border-[var(--ui-accent)] bg-[var(--ui-accent-soft)] text-[var(--ui-accent)]'
-                  : 'border-[var(--ui-border-strong)] text-[var(--ui-heading)] hover:bg-[var(--ui-surface-subtle)]'
+                  ? 'border-[#C6A15B] bg-white/25 text-white'
+                  : 'border-white/20 bg-white/14 text-white hover:bg-white/24'
               }`}
             >
               <Settings className="w-4 h-4" />
@@ -1003,10 +1290,72 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               type="button"
               onClick={onSignOut}
               aria-label="Sign out"
-              className="lg:hidden p-2 rounded-lg border border-[var(--ui-border-strong)] text-[var(--ui-heading)] hover:bg-[var(--ui-surface-subtle)] cursor-pointer"
+              title="Sign out"
+              className="hidden sm:inline-flex items-center gap-1.5 h-10 px-2.5 xl:px-3.5 rounded-full bg-white/14 hover:bg-white/24 border border-white/20 text-white transition-colors cursor-pointer shrink-0"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-4 h-4 shrink-0" />
+              <span className="hidden xl:inline text-xs font-medium">Sign out</span>
             </button>
+
+            <MobileHeaderMenu
+              variant="brand"
+              unreadCount={unreadNotifCount}
+              insertInstallBeforeId="customize"
+              actions={[
+                {
+                  id: 'add-resident',
+                  label: 'Add resident',
+                  icon: <Plus className="w-4 h-4 shrink-0" />,
+                  onClick: () => {
+                    setEditingResident(null);
+                    setAdmitPrefill(null);
+                    setResidentFormOpen(true);
+                  },
+                },
+                {
+                  id: 'update-semester',
+                  label: 'Update semester & rates',
+                  icon: <CalendarClock className="w-4 h-4 shrink-0" />,
+                  onClick: () => {
+                    setSemesterModalMode('edit');
+                    setSemesterModalOpen(true);
+                  },
+                },
+                {
+                  id: 'edit-slides',
+                  label: 'Edit slideshow',
+                  icon: <Images className="w-4 h-4 shrink-0" />,
+                  onClick: () => setSlidesModalOpen(true),
+                },
+                {
+                  id: 'notifications',
+                  label: 'Notifications',
+                  icon: <Bell className="w-4 h-4 shrink-0" />,
+                  badge: unreadNotifCount,
+                  onClick: () => setTab('notifications'),
+                },
+                {
+                  id: 'customize',
+                  label: 'Customize & photo',
+                  icon: <Palette className="w-4 h-4 shrink-0" />,
+                  onClick: () => setTab('customize'),
+                },
+                {
+                  id: 'settings',
+                  label: 'Hostel settings',
+                  icon: <Settings className="w-4 h-4 shrink-0" />,
+                  onClick: () => setTab('settings'),
+                },
+                {
+                  id: 'sign-out',
+                  label: 'Sign out',
+                  icon: <LogOut className="w-4 h-4 shrink-0" />,
+                  tone: 'danger',
+                  dividerBefore: true,
+                  onClick: onSignOut,
+                },
+              ]}
+            />
           </div>
         </header>
 
@@ -1052,6 +1401,31 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   );
                 })}
               </div>
+              <div className="pt-3 mt-3 border-t border-white/10 space-y-2">
+                <PWAInstallButton variant="dark" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    handleOpenSamplePortal();
+                  }}
+                  className="w-full flex items-center justify-center gap-2 rounded-lg border border-[var(--ui-secondary)]/45 bg-white/8 hover:bg-white/15 px-3 py-2 text-xs font-semibold text-[#F8EBCB] transition-colors cursor-pointer"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  Sample resident app
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onSignOut();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-[var(--ui-sidebar-muted)] hover:bg-[var(--ui-sidebar-hover)] hover:text-[var(--ui-sidebar-text)] cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                  Sign out
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -1060,10 +1434,261 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-10 max-w-7xl w-full mx-auto">
           {/* ---------------- OVERVIEW TAB (exact Master Spec §24 card order!) ---------------- */}
           {tab === 'overview' && (
-            <div className="space-y-6 animate-view-in">
-              <GreetingBanner state={state} role="admin" />
+            <div className="space-y-5 animate-view-in">
+              {/* Unified Banner Slideshow + Personalized Quotations & Messages */}
+              <BannerSlideshow
+                isAdmin
+                slides={state.slides || []}
+                state={state}
+                role="admin"
+                hostelName={state.cfg.name || 'TENACITY Hostel'}
+                slogan={state.cfg.slogan}
+                onManageSlides={() => setSlidesModalOpen(true)}
+                onManageGreetings={() => setTab('greetings')}
+              />
+
+              {/* Quick Links Card (circular tinted icon grid matching mobile reference) */}
+              <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-2xl p-4 sm:p-5 shadow-[0_6px_22px_-16px_rgba(16,63,61,0.22)]">
+                <div className="flex items-center justify-between gap-2 mb-3.5">
+                  <h2 className="font-display font-semibold text-base text-[var(--ui-heading)]">
+                    Quick actions
+                  </h2>
+                  <div className="flex items-center gap-3 text-xs font-semibold text-[var(--ui-accent)]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSemesterModalMode('edit');
+                        setSemesterModalOpen(true);
+                      }}
+                      className="underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                    >
+                      Update semester
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSlidesModalOpen(true)}
+                      className="underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                    >
+                      Manage slides
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTab('greetings')}
+                      className="underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                    >
+                      Quotes
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-4 gap-y-3 gap-x-2">
+                  {[
+                    {
+                      id: 'qa-payments',
+                      label: pendingList.length > 0 ? `Payments (${pendingList.length})` : 'Payments',
+                      icon: <Wallet className="w-5 h-5" />,
+                      tone:
+                        pendingList.length > 0
+                          ? 'bg-[#FCF2DF] text-[#9A631A] dark:bg-[#3A2B12] dark:text-[#F4C46B]'
+                          : 'bg-[var(--ui-accent-soft)] text-[var(--ui-accent)]',
+                      onClick: () => {
+                        setPaySubTab('pending');
+                        setTab('payments');
+                      },
+                    },
+                    {
+                      id: 'qa-residents',
+                      label: 'Residents',
+                      icon: <Users className="w-5 h-5" />,
+                      tone: 'bg-[#E6F4ED] text-[#226B4C] dark:bg-[#173528] dark:text-[#7AD3A8]',
+                      onClick: () => setTab('residents'),
+                    },
+                    {
+                      id: 'qa-checkout',
+                      label:
+                        pendingCheckoutRequestsCount > 0
+                          ? `Checkout (${pendingCheckoutRequestsCount})`
+                          : 'Checkout',
+                      icon: <DoorOpen className="w-5 h-5" />,
+                      tone: 'bg-[#FAF3E4] text-[#8F7030] dark:bg-[#3A2B12] dark:text-[#F4C46B]',
+                      onClick: () => setTab('inventory'),
+                    },
+                    {
+                      id: 'qa-reports',
+                      label: 'Reports',
+                      icon: <FileSpreadsheet className="w-5 h-5" />,
+                      tone: 'bg-[#EEF2FF] text-[#3B5BDB] dark:bg-[#1E2540] dark:text-[#8BA3F7]',
+                      onClick: () => setTab('reports'),
+                    },
+                  ].map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={item.onClick}
+                      className="flex flex-col items-center gap-1.5 group cursor-pointer active:scale-95 transition-transform"
+                    >
+                      <div
+                        className={`w-12 h-12 sm:w-13 sm:h-13 rounded-full flex items-center justify-center transition-all group-hover:shadow-sm ${item.tone}`}
+                      >
+                        {item.icon}
+                      </div>
+                      <span className="text-[11px] sm:text-xs font-medium text-[var(--ui-heading)] text-center leading-tight line-clamp-2">
+                        {item.label}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Semester / Holiday Status Control Bar */}
+              <div
+                className={`rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs ${
+                  state.cfg.semesterStatus === 'holiday'
+                    ? 'border-[#E6D5AE] dark:border-[#6E5322] bg-[#FCF7EC] dark:bg-[#3A2B12] text-[#7D5E23] dark:text-[#F4C46B]'
+                    : 'border-[#CBE4D7] dark:border-[#2B5E47] bg-[#ECF6F1] dark:bg-[#173528] text-[#226B4C] dark:text-[#7AD3A8]'
+                }`}
+              >
+                <div className="space-y-0.5 min-w-0">
+                  {(() => {
+                    const termInfo = resolveCurrentTermInfo(state.cfg);
+                    return (
+                      <>
+                        <div className="font-semibold text-sm flex flex-wrap items-center gap-2">
+                          <span>
+                            {state.cfg.semesterStatus === 'holiday'
+                              ? `Holiday Mode · ${termInfo.academicYearLabel}`
+                              : `${state.cfg.sem} · Active Semester`}
+                          </span>
+                          <StatusLabel tone={state.cfg.semesterStatus === 'holiday' ? 'amber' : 'green'}>
+                            {state.cfg.semesterStatus === 'holiday'
+                              ? 'On Holiday'
+                              : `${termInfo.academicYearLabel} · Sem ${termInfo.semesterNumberInYear}`}
+                          </StatusLabel>
+                          <StatusLabel tone="teal">
+                            {yearPlusCount} auto-verified 1 year+
+                          </StatusLabel>
+                        </div>
+                        <p className="opacity-90">
+                          {state.cfg.semesterStatus === 'holiday'
+                            ? state.cfg.holidayNotice?.trim() ||
+                              'All resident accounts stay active during holidays and residents can still submit payments.'
+                            : `${state.cfg.start} → ${state.cfg.end} · Semesters cycle in academic years and update 1-Year+ & accounts on rollover.`}
+                        </p>
+                        {holidayGrace.active && (
+                          <p className="opacity-95 pt-0.5 tabular-nums">
+                            <strong className="font-semibold">
+                              Reservation grace:
+                            </strong>{' '}
+                            {holidayGrace.isExpired
+                              ? `${holidayGrace.graceDays}-day grace expired (${holidayGrace.deadlineDate}) · ${expiredUnreserved.length} unreserved room(s) eligible for release.`
+                              : `Day ${holidayGrace.daysElapsed} of ${holidayGrace.graceDays} (${holidayGrace.daysRemaining} day(s) left · deadline ${holidayGrace.deadlineDate}).`}{' '}
+                            · Non-refundable fee:{' '}
+                            <strong className="font-semibold">
+                              {(state.cfg.reservationFeeAmount ?? 0) > 0
+                                ? fmtMoney(state.cfg.reservationFeeAmount || 0, cur)
+                                : 'Waived'}
+                            </strong>
+                          </p>
+                        )}
+                      </>
+                    );
+                  })()}
+                  {state.cfg.rentalAdjustmentNotice?.trim() && (
+                    <p className="opacity-90 pt-0.5">
+                      <strong className="font-semibold">Rental notice:</strong>{' '}
+                      {state.cfg.rentalAdjustmentNotice.trim()}
+                    </p>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      setSemesterModalMode('edit');
+                      setSemesterModalOpen(true);
+                    }}
+                  >
+                    <CalendarClock className="w-3.5 h-3.5" />
+                    Update semester
+                  </Button>
+                  <Button
+                    variant="gold"
+                    size="sm"
+                    onClick={() => {
+                      setSemesterModalMode('rollover');
+                      setSemesterModalOpen(true);
+                    }}
+                  >
+                    Roll over semester
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      const nextMode =
+                        state.cfg.semesterStatus === 'holiday' ? 'active' : 'holiday';
+                      const ok = updateState((d) => {
+                        d.cfg.semesterStatus = nextMode;
+                        if (nextMode === 'holiday') {
+                          d.cfg.holidayActivatedAt = today();
+                        } else {
+                          delete d.cfg.holidayActivatedAt;
+                        }
+                        d.log.push({
+                          t: new Date().toISOString(),
+                          m: `Hostel status switched to ${
+                            nextMode === 'holiday' ? 'Holiday / Between Semesters' : 'Active Semester'
+                          }`,
+                          actor: 'Administrator',
+                          cat: 'System',
+                        });
+                      });
+                      if (ok) {
+                        const gDays = state.cfg.reservationGraceDays ?? 20;
+                        notify(
+                          nextMode === 'holiday'
+                            ? `Holiday status enabled (${gDays}-day room reservation grace started today).`
+                            : 'Active semester status restored.',
+                          'success'
+                        );
+                      }
+                    }}
+                  >
+                    {state.cfg.semesterStatus === 'holiday'
+                      ? 'Switch to Active Semester'
+                      : 'Switch to Holiday Mode'}
+                  </Button>
+                  <Button
+                    variant={pendingCheckoutRequestsCount > 0 ? 'gold' : 'ghost'}
+                    size="sm"
+                    onClick={() => setTab('inventory')}
+                  >
+                    Checkout requests ({pendingCheckoutRequestsCount})
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setResFilter('reserved');
+                      setTab('residents');
+                    }}
+                  >
+                    Reserved / renewing ({reservedNextSemCount})
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setResFilter('yearplus');
+                      setTab('residents');
+                    }}
+                  >
+                    View 1 Year+ ({yearPlusCount})
+                  </Button>
+                </div>
+              </div>
               {/* Alerts row */}
-              {(reminders.length > 0 || backupDue || !recon.balanced) && (
+              {(reminders.length > 0 || backupDue || !recon.balanced || expiredUnreserved.length > 0) && (
                 <div className="space-y-2">
                   {!recon.balanced && (
                     <div className="rounded-xl border border-[#E7C8C6] dark:border-[#6E3532] bg-[#FAE9E8] dark:bg-[#3B1E1D] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#A23B36] dark:text-[#F49B96]">
@@ -1072,6 +1697,42 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       </span>
                       <Button variant="danger" size="sm" onClick={() => setTab('accounts')}>
                         Open Reconciliation
+                      </Button>
+                    </div>
+                  )}
+                  {expiredUnreserved.length > 0 && (
+                    <div className="rounded-xl border border-[#E7C8C6] dark:border-[#6E3532] bg-[#FAE9E8] dark:bg-[#3B1E1D] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#A23B36] dark:text-[#F49B96]">
+                      <span>
+                        <strong>{expiredUnreserved.length}</strong> resident(s) have not reserved space after the{' '}
+                        {holidayGrace.graceDays}-day holiday grace period ({holidayGrace.deadlineDate}). Their rooms can now be released to new applicants.
+                      </span>
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        onClick={async () => {
+                          let relCount = 0;
+                          const mutate = (d: HostelState) => {
+                            const res = releaseExpiredUnreservedRooms(d);
+                            relCount = res.releasedCount;
+                          };
+                          const outcome = updateStateAndSync
+                            ? await updateStateAndSync(mutate)
+                            : {
+                                localOk: updateState(mutate),
+                                cloudStatus: 'local_only' as const,
+                                message: 'Saved locally.',
+                              };
+                          if (outcome.localOk) {
+                            notify(
+                              relCount > 0
+                                ? `Released ${relCount} unreserved room(s) back to vacant inventory.`
+                                : 'No eligible unreserved rooms to release.',
+                              relCount > 0 ? 'success' : 'info'
+                            );
+                          }
+                        }}
+                      >
+                        Release unreserved rooms ({expiredUnreserved.length})
                       </Button>
                     </div>
                   )}
@@ -1161,6 +1822,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </h3>
                 <div className="flex flex-wrap gap-2">
                   <Button
+                    variant="gold"
+                    size="sm"
+                    onClick={() => {
+                      setSemesterModalMode('edit');
+                      setSemesterModalOpen(true);
+                    }}
+                  >
+                    <CalendarClock className="w-3.5 h-3.5" />
+                    Update semester
+                  </Button>
+                  <Button
                     variant="primary"
                     size="sm"
                     onClick={() => {
@@ -1212,6 +1884,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     <Scale className="w-3.5 h-3.5" />
                     Reconciliation
                   </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setTab('reports')}
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    Reports & registers
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleOpenSamplePortal}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    Sample resident app
+                  </Button>
                 </div>
               </div>
 
@@ -1261,9 +1949,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               <Button
                                 variant="primary"
                                 size="sm"
-                                onClick={() => approvePendingPayment(p)}
+                                disabled={approvingPayId === p.id}
+                                onClick={() => void approvePendingPayment(p)}
                               >
-                                Approve
+                                {approvingPayId === p.id ? 'Approving...' : 'Approve'}
                               </Button>
                             </div>
                           </div>
@@ -1339,6 +2028,50 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 </div>
               </div>
 
+              {/* End-of-Year Awards & Yearly Service Reviews Summary */}
+              {(() => {
+                const voteCount = (state.awardVotes || []).length;
+                const reviewList = state.serviceReviews || [];
+                const winnerCount = (state.awardWinners || []).length;
+                const activeCats = getEffectiveAwardCategories(state).filter((c) => c.active).length;
+                const avgScore =
+                  reviewList.length > 0
+                    ? (
+                        reviewList.reduce((acc, r) => acc + (r.overallScore || 0), 0) /
+                        reviewList.length
+                      ).toFixed(1)
+                    : '—';
+                return (
+                  <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--ui-heading)]">
+                          <Trophy className="w-4 h-4 text-amber-500" />
+                          End-of-Year Awards &amp; Yearly Service Reviews
+                        </span>
+                        <StatusLabel tone={state.cfg.awardsEnabled ? 'green' : 'neutral'}>
+                          {state.cfg.awardsEnabled ? 'Voting Open' : 'Voting Closed'}
+                        </StatusLabel>
+                        <StatusLabel tone={state.cfg.serviceReviewsEnabled ? 'teal' : 'neutral'}>
+                          {state.cfg.serviceReviewsEnabled ? 'Reviews Open' : 'Reviews Closed'}
+                        </StatusLabel>
+                      </div>
+                      <p className="text-xs text-[var(--ui-muted)]">
+                        <b>{voteCount}</b> vote{voteCount === 1 ? '' : 's'} cast across{' '}
+                        <b>{activeCats}</b> active categories · <b>{winnerCount}</b> winner
+                        {winnerCount === 1 ? '' : 's'} published · <b>{reviewList.length}</b>{' '}
+                        service review{reviewList.length === 1 ? '' : 's'} (Avg rating:{' '}
+                        <b>{avgScore}{avgScore !== '—' ? ' / 5' : ''}</b>)
+                      </p>
+                    </div>
+                    <Button variant="secondary" size="sm" onClick={() => setTab('awards')}>
+                      <Trophy className="w-3.5 h-3.5 text-amber-500" />
+                      Open Awards &amp; Reviews
+                    </Button>
+                  </div>
+                );
+              })()}
+
               {state.students.length === 0 && (
                 <EmptyState
                   title="Welcome to TENACITY Hostel"
@@ -1362,6 +2095,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   }
                 />
               )}
+
+              <SampleResidentCard
+                summary={sampleSummary}
+                currency={state.cfg.cur}
+                onOpenPortal={handleOpenSamplePortal}
+                onChangeScenario={handleChangeSampleScenario}
+                onReset={handleResetSampleSandbox}
+                onApprovePending={handleApproveSamplePending}
+                compact
+              />
             </div>
           )}
 
@@ -1408,9 +2151,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   <Button
                     variant="secondary"
                     size="sm"
-                    onClick={() => setSemEndOpen(true)}
+                    onClick={() => {
+                      setSemesterModalMode('rollover');
+                      setSemesterModalOpen(true);
+                    }}
                   >
-                    Semester end
+                    Roll over semester
                   </Button>
                 </div>
               </div>
@@ -1421,6 +2167,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     {(
                       [
                         ['all', 'Active'],
+                        ['reserved', `Reserved (${reservedNextSemCount})`],
+                        ['yearplus', `1 Year+ (${yearPlusCount})`],
                         ['defaulter', 'Defaulters'],
                         ['part', 'Part paid'],
                         ['paid', 'Paid up'],
@@ -1457,66 +2205,36 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                     No residents match this view.
                   </p>
                 ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-xs min-w-[740px]">
-                      <thead className="bg-[var(--ui-surface-subtle)] text-[var(--ui-muted)] border-y border-[var(--ui-border)]">
-                        <tr>
-                          <th className="text-left px-3 py-2.5 font-medium">Resident</th>
-                          <th className="text-left px-3 py-2.5 font-medium">Room</th>
-                          <th className="text-left px-3 py-2.5 font-medium">Rental plan</th>
-                          <th className="text-right px-3 py-2.5 font-medium">Received</th>
-                          <th className="text-right px-3 py-2.5 font-medium">Rental bal.</th>
-                          <th className="text-right px-3 py-2.5 font-medium">Damages</th>
-                          <th className="text-left px-3 py-2.5 font-medium">Status</th>
-                          <th className="text-right px-3 py-2.5 font-medium"></th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[var(--ui-border)]">
-                        {filteredResidents.map(({ s, fin }) => {
-                          const room = state.rooms.find((r) => r.id === s.room);
-                          return (
-                            <tr
-                              key={s.id}
-                              onClick={() => setSelectedResidentId(s.id)}
-                              className="hover:bg-[var(--ui-surface-subtle)] transition-colors cursor-pointer"
-                            >
-                              <td className="px-3 py-3">
-                                <div className="flex items-center gap-2.5">
-                                  <ProfileAvatar photo={s.photo} name={s.name} size="sm" />
-                                  <div>
-                                    <div className="font-semibold text-[var(--ui-heading)]">
-                                      {s.name}
-                                    </div>
-                                    <div className="text-[11px] text-[var(--ui-muted)] font-mono">
-                                      {s.un} · {s.phone || 'no phone'}
-                                    </div>
+                  <>
+                    {/* Mobile card list for Residents */}
+                    <div className="md:hidden divide-y divide-[var(--ui-border)] border-t border-[var(--ui-border)]">
+                      {filteredResidents.map(({ s, fin, stay }) => {
+                        const room = state.rooms.find((r) => r.id === s.room);
+                        return (
+                          <button
+                            key={`${s.id}-m`}
+                            type="button"
+                            onClick={() => setSelectedResidentId(s.id)}
+                            className="w-full text-left p-4 hover:bg-[var(--ui-surface-subtle)] active:bg-[var(--ui-surface-subtle)] transition-colors cursor-pointer space-y-2.5"
+                          >
+                            <div className="flex items-start justify-between gap-2.5">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <ProfileAvatar photo={s.photo} name={s.name} size="sm" />
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-sm text-[var(--ui-heading)] truncate">
+                                    {s.name}
+                                  </div>
+                                  <div className="text-[11px] text-[var(--ui-muted)] truncate">
+                                    {s.un} · {room?.name || 'No room'} · {PLAN_SHORT[s.plan]}
                                   </div>
                                 </div>
-                              </td>
-                              <td className="px-3 py-3">{room?.name || '—'}</td>
-                              <td className="px-3 py-3 text-[var(--ui-muted)]">
-                                {PLAN_SHORT[s.plan]}
-                              </td>
-                              <td className="px-3 py-3 text-right font-mono tabular-nums text-[#226B4C] dark:text-[#7AD3A8] font-medium">
-                                {fmtMoney(fin.totalReceived, cur)}
-                              </td>
-                              <td className="px-3 py-3 text-right font-mono tabular-nums font-semibold text-[var(--ui-heading)]">
-                                {fin.creditBalance > 0
-                                  ? `${fmtMoney(fin.creditBalance, cur)} Cr`
-                                  : fmtMoney(fin.outstandingBalance, cur)}
-                              </td>
-                              <td className="px-3 py-3 text-right font-mono tabular-nums text-[#9A631A] dark:text-[#F4C46B]">
-                                {fin.damageOutstanding > 0
-                                  ? fmtMoney(fin.damageOutstanding, cur)
-                                  : '—'}
-                              </td>
-                              <td className="px-3 py-3">
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
                                 <StatusLabel
                                   tone={
                                     fin.status === 'Defaulter'
                                       ? 'red'
-                                      : fin.status === 'Paid up' ||
-                                          fin.status === 'Credit'
+                                      : fin.status === 'Paid up' || fin.status === 'Credit'
                                         ? 'green'
                                         : fin.status === 'Former'
                                           ? 'neutral'
@@ -1525,27 +2243,182 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                 >
                                   {fin.status}
                                 </StatusLabel>
-                              </td>
-                              <td className="px-3 py-3 text-right">
-                                <Button
-                                  variant="secondary"
-                                  size="sm"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setSelectedResidentId(s.id);
-                                  }}
-                                >
-                                  Manage
-                                </Button>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
+                                <ChevronRight className="w-4 h-4 text-[var(--ui-muted)]" />
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-3 gap-2 rounded-xl bg-[var(--ui-surface-subtle)] px-3 py-2 text-[11px]">
+                              <div>
+                                <div className="text-[var(--ui-muted)]">Received</div>
+                                <div className="font-mono font-semibold tabular-nums text-[#226B4C] dark:text-[#7AD3A8]">
+                                  {fmtMoney(fin.totalReceived, cur)}
+                                </div>
+                              </div>
+                              <div>
+                                <div className="text-[var(--ui-muted)]">
+                                  {fin.creditBalance > 0 ? 'Credit' : 'Balance'}
+                                </div>
+                                <div className="font-mono font-semibold tabular-nums text-[var(--ui-heading)]">
+                                  {fin.creditBalance > 0
+                                    ? fmtMoney(fin.creditBalance, cur)
+                                    : fmtMoney(fin.outstandingBalance, cur)}
+                                </div>
+                              </div>
+                              <div className="text-right">
+                                <div className="text-[var(--ui-muted)]">Damages</div>
+                                <div className="font-mono font-semibold tabular-nums text-[#9A631A] dark:text-[#F4C46B]">
+                                  {fin.damageOutstanding > 0
+                                    ? fmtMoney(fin.damageOutstanding, cur)
+                                    : '—'}
+                                </div>
+                              </div>
+                            </div>
+                            {(stay.semestersStayed >= 2 || s.ren?.st || s.yearConfirmationPending) && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {stay.semestersStayed >= 2 && (
+                                  <StatusLabel tone="teal">
+                                    1 yr+ ({stay.semestersStayed} sems)
+                                  </StatusLabel>
+                                )}
+                                {s.ren?.st === 'Space reserved' || s.ren?.st === 'Renewal approved' ? (
+                                  <StatusLabel tone="green">Space reserved</StatusLabel>
+                                ) : s.ren?.st === 'Reservation fee pending verification' ? (
+                                  <StatusLabel tone="amber">Res. fee pending</StatusLabel>
+                                ) : s.ren?.st === 'Space reservation requested' || s.ren?.st === 'Renewal requested' ? (
+                                  <StatusLabel tone="amber">Reservation req.</StatusLabel>
+                                ) : s.ren?.st === 'Grace expired - room released' ? (
+                                  <StatusLabel tone="red">Grace expired</StatusLabel>
+                                ) : s.ren?.st === 'Leaving' ? (
+                                  <StatusLabel tone="neutral">Leaving</StatusLabel>
+                                ) : null}
+                                {s.yearConfirmationPending && (
+                                  <StatusLabel tone="amber">Year confirm pending</StatusLabel>
+                                )}
+                              </div>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Desktop table for Residents */}
+                    <div className="hidden md:block overflow-x-auto">
+                      <table className="w-full text-xs min-w-[740px]">
+                        <thead className="bg-[var(--ui-surface-subtle)] text-[var(--ui-muted)] border-y border-[var(--ui-border)]">
+                          <tr>
+                            <th className="text-left px-3 py-2.5 font-medium">Resident</th>
+                            <th className="text-left px-3 py-2.5 font-medium">Room</th>
+                            <th className="text-left px-3 py-2.5 font-medium">Rental plan</th>
+                            <th className="text-right px-3 py-2.5 font-medium">Received</th>
+                            <th className="text-right px-3 py-2.5 font-medium">Rental bal.</th>
+                            <th className="text-right px-3 py-2.5 font-medium">Damages</th>
+                            <th className="text-left px-3 py-2.5 font-medium">Status</th>
+                            <th className="text-right px-3 py-2.5 font-medium"></th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--ui-border)]">
+                          {filteredResidents.map(({ s, fin, stay }) => {
+                            const room = state.rooms.find((r) => r.id === s.room);
+                            return (
+                              <tr
+                                key={s.id}
+                                onClick={() => setSelectedResidentId(s.id)}
+                                className="hover:bg-[var(--ui-surface-subtle)] transition-colors cursor-pointer"
+                              >
+                                <td className="px-3 py-3">
+                                  <div className="flex items-center gap-2.5">
+                                    <ProfileAvatar photo={s.photo} name={s.name} size="sm" />
+                                    <div>
+                                      <div className="font-semibold text-[var(--ui-heading)] flex flex-wrap items-center gap-1.5">
+                                        <span>{s.name}</span>
+                                        {stay.semestersStayed >= 2 && (
+                                          <StatusLabel tone="teal">
+                                            1 yr+ ({stay.semestersStayed} sems)
+                                          </StatusLabel>
+                                        )}
+                                        {s.ren?.st === 'Space reserved' || s.ren?.st === 'Renewal approved' ? (
+                                          <StatusLabel tone="green">Space reserved</StatusLabel>
+                                        ) : s.ren?.st === 'Reservation fee pending verification' ? (
+                                          <StatusLabel tone="amber">Res. fee pending</StatusLabel>
+                                        ) : s.ren?.st === 'Space reservation requested' || s.ren?.st === 'Renewal requested' ? (
+                                          <StatusLabel tone="amber">Reservation req.</StatusLabel>
+                                        ) : s.ren?.st === 'Grace expired - room released' ? (
+                                          <StatusLabel tone="red">Grace expired</StatusLabel>
+                                        ) : s.ren?.st === 'Leaving' ? (
+                                          <StatusLabel tone="neutral">Leaving</StatusLabel>
+                                        ) : null}
+                                        {s.yearConfirmationPending && (
+                                          <StatusLabel tone="amber">Year confirm pending</StatusLabel>
+                                        )}
+                                      </div>
+                                      <div className="text-[11px] text-[var(--ui-muted)] font-mono">
+                                        {s.un} · {s.phone || 'no phone'}
+                                      </div>
+                                    </div>
+                                  </div>
+                                </td>
+                                <td className="px-3 py-3">{room?.name || '—'}</td>
+                                <td className="px-3 py-3 text-[var(--ui-muted)]">
+                                  {PLAN_SHORT[s.plan]}
+                                </td>
+                                <td className="px-3 py-3 text-right font-mono tabular-nums text-[#226B4C] dark:text-[#7AD3A8] font-medium">
+                                  {fmtMoney(fin.totalReceived, cur)}
+                                </td>
+                                <td className="px-3 py-3 text-right font-mono tabular-nums font-semibold text-[var(--ui-heading)]">
+                                  {fin.creditBalance > 0
+                                    ? `${fmtMoney(fin.creditBalance, cur)} Cr`
+                                    : fmtMoney(fin.outstandingBalance, cur)}
+                                </td>
+                                <td className="px-3 py-3 text-right font-mono tabular-nums text-[#9A631A] dark:text-[#F4C46B]">
+                                  {fin.damageOutstanding > 0
+                                    ? fmtMoney(fin.damageOutstanding, cur)
+                                    : '—'}
+                                </td>
+                                <td className="px-3 py-3">
+                                  <StatusLabel
+                                    tone={
+                                      fin.status === 'Defaulter'
+                                        ? 'red'
+                                        : fin.status === 'Paid up' ||
+                                            fin.status === 'Credit'
+                                          ? 'green'
+                                          : fin.status === 'Former'
+                                            ? 'neutral'
+                                            : 'amber'
+                                    }
+                                  >
+                                    {fin.status}
+                                  </StatusLabel>
+                                </td>
+                                <td className="px-3 py-3 text-right">
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setSelectedResidentId(s.id);
+                                    }}
+                                  >
+                                    Manage
+                                  </Button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
                 )}
               </div>
+
+              <SampleResidentCard
+                summary={sampleSummary}
+                currency={state.cfg.cur}
+                onOpenPortal={handleOpenSamplePortal}
+                onChangeScenario={handleChangeSampleScenario}
+                onReset={handleResetSampleSandbox}
+                onApprovePending={handleApproveSamplePending}
+              />
             </div>
           )}
 
@@ -1567,6 +2440,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   onClick={() => setPaymentModal({ purpose: 'advance' })}
                 >
                   Record advance rental
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setPaymentModal({ purpose: 'reservation' })}
+                >
+                  Receive reservation fee
                 </Button>
                 <Button
                   variant="secondary"
@@ -1635,7 +2515,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                   ? 'Damage payment'
                                   : p.type === 'advance'
                                     ? 'Advance rental'
-                                    : 'Rental payment'}{' '}
+                                    : p.type === 'reservation'
+                                      ? 'Reservation fee (non-refundable)'
+                                      : 'Rental payment'}{' '}
                                 · {p.periodLabel}
                               </div>
                             </div>
@@ -1646,10 +2528,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                               <Button
                                 variant="primary"
                                 size="sm"
-                                onClick={() => approvePendingPayment(p)}
+                                disabled={approvingPayId === p.id}
+                                onClick={() => void approvePendingPayment(p)}
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                Approve
+                                {approvingPayId === p.id ? 'Approving...' : 'Approve'}
                               </Button>
                               <Button
                                 variant="danger"
@@ -1671,8 +2554,83 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               )}
 
               {paySubTab === 'approved' && (
-                <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl overflow-hidden">
-                  <div className="overflow-x-auto">
+                <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-2xl overflow-hidden">
+                  {/* Mobile cards for Approved payments */}
+                  <div className="md:hidden divide-y divide-[var(--ui-border)]">
+                    {state.pays.length === 0 ? (
+                      <div className="p-8 text-center text-xs text-[var(--ui-muted)]">
+                        No approved payments yet.
+                      </div>
+                    ) : (
+                      [...state.pays]
+                        .sort((a, b) => b.date.localeCompare(a.date))
+                        .map((p) => {
+                          const s = state.students.find((x) => x.id === p.sid);
+                          return (
+                            <div
+                              key={`${p.id}-m`}
+                              className={`p-4 space-y-2.5 ${p.rev ? 'bg-[var(--ui-surface-subtle)] opacity-70' : ''}`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="text-sm font-semibold text-[var(--ui-heading)] truncate">
+                                    {s?.name || '?'}
+                                  </div>
+                                  <div className="text-xs text-[var(--ui-muted)] truncate mt-0.5">
+                                    <span className="font-mono font-medium">{p.rc}</span> · {p.date}
+                                  </div>
+                                </div>
+                                <div
+                                  className={`font-mono font-bold text-sm tabular-nums shrink-0 ${
+                                    p.rev
+                                      ? 'line-through text-[var(--ui-muted)]'
+                                      : 'text-[#226B4C] dark:text-[#7AD3A8]'
+                                  }`}
+                                >
+                                  {fmtMoney(p.amt, cur)}
+                                </div>
+                              </div>
+                              <div className="text-xs text-[var(--ui-muted)]">
+                                {p.type === 'damage'
+                                  ? 'Damage'
+                                  : p.type === 'advance'
+                                    ? 'Advance rental'
+                                    : p.type === 'reservation'
+                                      ? 'Reservation fee (non-refundable)'
+                                      : p.type === 'refund'
+                                        ? 'Refund'
+                                        : 'Rental'}{' '}
+                                · {p.periodLabel}
+                                {p.rev ? ` (Reversed: ${p.rev.why})` : ''}
+                              </div>
+                              <div className="flex items-center justify-end gap-2 pt-1">
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  onClick={() => setReceiptPayment(p)}
+                                >
+                                  <Printer className="w-3.5 h-3.5" />
+                                  Receipt
+                                </Button>
+                                {!p.rev && (
+                                  <Button
+                                    variant="danger"
+                                    size="sm"
+                                    onClick={() => setReverseTarget(p)}
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                    Reverse
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })
+                    )}
+                  </div>
+
+                  {/* Desktop table for Approved payments */}
+                  <div className="hidden md:block overflow-x-auto">
                     <table className="w-full text-xs min-w-[680px]">
                       <thead className="bg-[var(--ui-surface-subtle)] text-[var(--ui-muted)] border-b border-[var(--ui-border)]">
                         <tr>
@@ -1708,9 +2666,11 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                                     ? 'Damage'
                                     : p.type === 'advance'
                                       ? 'Advance rental'
-                                      : p.type === 'refund'
-                                        ? 'Refund'
-                                        : 'Rental'}{' '}
+                                      : p.type === 'reservation'
+                                        ? 'Reservation fee (non-refundable)'
+                                        : p.type === 'refund'
+                                          ? 'Refund'
+                                          : 'Rental'}{' '}
                                   · {p.periodLabel}
                                   {p.rev ? ` (Reversed: ${p.rev.why})` : ''}
                                 </td>
@@ -1787,13 +2747,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             <div className="space-y-5 animate-view-in">
               {/* Rental Rate Configuration */}
               <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-5 space-y-4">
-                <div>
-                  <h3 className="text-sm font-semibold text-[var(--ui-heading)]">
-                    Standard rental rate configuration
-                  </h3>
-                  <p className="text-xs text-[var(--ui-muted)]">
-                    Configure rental rates before admitting residents. Changing rates preserves existing agreements.
-                  </p>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[var(--ui-heading)]">
+                      Standard rental rate configuration
+                    </h3>
+                    <p className="text-xs text-[var(--ui-muted)]">
+                      Configure rental rates before admitting residents. Changing rates preserves existing agreements.
+                    </p>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setSemesterModalMode('edit');
+                      setSemesterModalOpen(true);
+                    }}
+                  >
+                    <CalendarClock className="w-3.5 h-3.5" />
+                    Update semester &amp; message
+                  </Button>
                 </div>
                 <div className="grid sm:grid-cols-4 gap-3 items-end">
                   <Field label={`Single room semester (${cur})`}>
@@ -1825,6 +2798,47 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   </Button>
                 </div>
               </div>
+
+              {expiredUnreserved.length > 0 && (
+                <div className="rounded-xl border border-[#E7C8C6] dark:border-[#6E3532] bg-[#FAE9E8] dark:bg-[#3B1E1D] p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[#A23B36] dark:text-[#F49B96]">
+                  <div>
+                    <div className="font-semibold text-sm">
+                      {expiredUnreserved.length} unreserved room(s) past {holidayGrace.graceDays}-day holiday grace
+                    </div>
+                    <p className="opacity-90 mt-0.5">
+                      Grace ended {holidayGrace.deadlineDate}: {expiredUnreserved.map((r) => r.name).join(', ')}.
+                    </p>
+                  </div>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    onClick={async () => {
+                      let relCount = 0;
+                      const mutate = (d: HostelState) => {
+                        const res = releaseExpiredUnreservedRooms(d);
+                        relCount = res.releasedCount;
+                      };
+                      const outcome = updateStateAndSync
+                        ? await updateStateAndSync(mutate)
+                        : {
+                            localOk: updateState(mutate),
+                            cloudStatus: 'local_only' as const,
+                            message: 'Saved locally.',
+                          };
+                      if (outcome.localOk) {
+                        notify(
+                          relCount > 0
+                            ? `Released ${relCount} unreserved room(s) for allocation.`
+                            : 'No eligible rooms to release.',
+                          relCount > 0 ? 'success' : 'info'
+                        );
+                      }
+                    }}
+                  >
+                    Release expired rooms ({expiredUnreserved.length})
+                  </Button>
+                </div>
+              )}
 
               {/* Room Occupancy Register */}
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2026,7 +3040,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             <InventoryAssetsView
               state={state}
               updateState={updateState}
+              updateStateAndSync={updateStateAndSync}
               notify={notify}
+              autoOpenCheckoutResidentId={autoOpenCheckoutResidentId}
+              onAutoOpenCheckoutHandled={() => setAutoOpenCheckoutResidentId(null)}
               onReferToDamage={(rid, desc, evidence) => {
                 setDamagePresetId(rid);
                 setDamagePresetDesc(desc);
@@ -2048,12 +3065,32 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             />
           )}
 
+          {/* ---------------- REPORTS TAB ---------------- */}
+          {tab === 'reports' && (
+            <ReportsView
+              state={state}
+              notify={notify}
+              onOpenResident={(r) => setSelectedResidentId(r.id)}
+              onOpenReceipt={(p) => setReceiptPayment(p)}
+            />
+          )}
+
           {/* ---------------- CALENDAR & EVENTS TAB ---------------- */}
           {tab === 'calendar' && (
             <CalendarEventsView
               state={state}
               updateState={updateState}
               notify={notify}
+            />
+          )}
+
+          {/* ---------------- AWARDS & FEEDBACK TAB ---------------- */}
+          {tab === 'awards' && (
+            <EndOfYearAwardsView
+              state={state}
+              updateState={updateState}
+              notify={notify}
+              onPullCloud={onPullCloud}
             />
           )}
 
@@ -2156,6 +3193,28 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               onOpenAudit={() => setAuditOpen(true)}
               onOpenLoadSample={() => setConfirmSampleOpen(true)}
               onOpenClearAll={() => setConfirmClearOpen(true)}
+              onOpenSlidesManager={() => setSlidesModalOpen(true)}
+              onOpenSemesterManager={() => setSemesterModalOpen(true)}
+              onSaveSlides={async (nextSlides) => {
+                const mutate = (d: HostelState) => {
+                  d.slides = nextSlides;
+                  d.log.push({
+                    t: new Date().toISOString(),
+                    m: `Home slideshow updated (${nextSlides.filter((s) => s.active).length} active slides)`,
+                    actor: 'Administrator',
+                    cat: 'System',
+                  });
+                };
+                if (updateStateAndSync) {
+                  return await updateStateAndSync(mutate);
+                }
+                const ok = updateState(mutate);
+                return {
+                  localOk: ok,
+                  cloudStatus: ok ? 'local_only' : 'error',
+                  message: ok ? 'Saved on this device only.' : 'Could not save slides.',
+                };
+              }}
               notify={notify}
               syncState={syncState}
               cloudEmail={cloudEmail}
@@ -2168,34 +3227,48 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               onPullCloud={onPullCloud}
               onRetrySync={onRetrySync}
               onOpenConflicts={onOpenConflicts}
+              sampleSummary={sampleSummary}
+              onOpenSampleResident={handleOpenSamplePortal}
+              onChangeSampleScenario={handleChangeSampleScenario}
+              onResetSampleResident={handleResetSampleSandbox}
+              onApproveSamplePending={handleApproveSamplePending}
             />
           )}
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[var(--ui-surface)] border-t border-[var(--ui-border)] grid grid-cols-5 h-16 px-1 no-print">
+      {/* Mobile Bottom Navigation (pill-highlighted active icon dock matching reference) */}
+      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[var(--ui-surface)]/95 backdrop-blur-md border-t border-[var(--ui-border)] shadow-[0_-6px_24px_-16px_rgba(16,63,61,0.3)] grid grid-cols-5 h-[68px] px-2 pb-[env(safe-area-inset-bottom)] no-print">
         {(
           [
-            ['overview', 'Home', <LayoutDashboard key="o" className="w-5 h-5" />],
-            ['residents', 'Residents', <Users key="r" className="w-5 h-5" />],
-            ['payments', 'Payments', <ArrowLeftRight key="p" className="w-5 h-5" />],
-            ['accounts', 'Accounts', <BarChart3 key="a" className="w-5 h-5" />],
-            ['customize', 'Theme', <Palette key="c" className="w-5 h-5" />],
+            ['overview', 'Home', <LayoutDashboard key="o" className="w-[18px] h-[18px]" />],
+            ['residents', 'Residents', <Users key="r" className="w-[18px] h-[18px]" />],
+            ['payments', 'Payments', <ArrowLeftRight key="p" className="w-[18px] h-[18px]" />],
+            ['inventory', 'Checkout', <DoorOpen key="i" className="w-[18px] h-[18px]" />],
+            ['accounts', 'Accounts', <BarChart3 key="a" className="w-[18px] h-[18px]" />],
           ] as const
-        ).map(([id, label, icon]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setTab(id)}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer ${
-              tab === id ? 'text-[var(--ui-accent)]' : 'text-[var(--ui-muted)]'
-            }`}
-          >
-            {icon}
-            <span>{label}</span>
-          </button>
-        ))}
+        ).map(([id, label, icon]) => {
+          const isActive = tab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+                isActive ? 'text-[var(--ui-accent)]' : 'text-[var(--ui-muted)]'
+              }`}
+            >
+              <span
+                className={`px-3.5 py-1 rounded-full transition-colors ${
+                  isActive ? 'bg-[var(--ui-accent-soft)]' : 'bg-transparent'
+                }`}
+              >
+                {icon}
+              </span>
+              <span className="leading-none">{label}</span>
+            </button>
+          );
+        })}
       </nav>
 
       {/* Modals */}
@@ -2366,39 +3439,126 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         open={remindersOpen}
         onClose={() => setRemindersOpen(false)}
         title="Payment reminders & defaulters"
-        maxWidth="max-w-lg"
+        subtitle="Uses each payment plan's configured due date and grace period. Send in-app alerts or WhatsApp reminders."
+        maxWidth="max-w-xl"
       >
-        <div className="space-y-2.5">
+        <div className="space-y-3">
+          {reminders.some((r) => r.kind === 'overdue') && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)] px-3 py-2">
+              <span className="text-xs text-[var(--ui-muted)]">
+                <b>{reminders.filter((r) => r.kind === 'overdue').length}</b> resident(s) past grace period.
+              </span>
+              <Button
+                variant="danger"
+                size="sm"
+                onClick={() => {
+                  const overdueItems = reminders.filter((r) => r.kind === 'overdue');
+                  const newNotifs = overdueItems
+                    .map((item) => buildManualLateReminderNotification(state, item.resident))
+                    .filter((n): n is NonNullable<typeof n> => Boolean(n));
+                  if (newNotifs.length === 0) return;
+                  updateState((d) => {
+                    d.notifications = [...(d.notifications || []), ...newNotifs];
+                    overdueItems.forEach((item) => {
+                      if (!d.rem.includes(item.key)) d.rem.push(item.key);
+                    });
+                    if (d.rem.length > 200) d.rem = d.rem.slice(-200);
+                  });
+                  notify(`Sent ${newNotifs.length} in-app late payment reminder(s).`, 'success');
+                }}
+              >
+                <Bell className="w-3.5 h-3.5" />
+                Remind all late in-app
+              </Button>
+            </div>
+          )}
+
           {reminders.length === 0 && defaulters.length === 0 ? (
             <p className="text-xs text-[var(--ui-muted)] py-4 text-center">
               All residents are up to date right now.
             </p>
+          ) : reminders.length === 0 && defaulters.length > 0 ? (
+            <p className="text-xs text-[var(--ui-muted)] py-4 text-center">
+              All active payment reminders for the current cycle have been marked sent, though{' '}
+              <b>{defaulters.length}</b> resident(s) still carry an overdue balance. New reminders
+              will reappear automatically after the configured repeat interval.
+            </p>
           ) : (
             reminders.map((item) => {
+              const monthsDetail =
+                item.missedMonths.length > 0 ? ` [${item.missedMonths.join(', ')}]` : '';
               const msg = `Hello ${item.resident.name}, reminder from ${state.cfg.name}: ${fmtMoney(
                 item.amount,
                 cur
-              )} (${item.label}) is ${
+              )} (${item.label}${monthsDetail}) is ${
                 item.kind === 'overdue'
-                  ? `${-item.days} day(s) overdue`
-                  : item.kind === 'today'
-                    ? 'due today'
-                    : `due on ${item.dueDate}`
+                  ? `${item.daysPastGrace} day(s) past grace period (due ${item.dueDate}, grace ended ${item.graceEndDate})`
+                  : item.kind === 'grace'
+                    ? `in grace period until ${item.graceEndDate} (due ${item.dueDate})`
+                    : item.kind === 'today'
+                      ? 'due today'
+                      : `due on ${item.dueDate}`
               }. Thank you.`;
               return (
                 <div
                   key={item.key}
-                  className="rounded-lg border border-[var(--ui-border)] p-3 flex flex-wrap items-center justify-between gap-2"
+                  className="rounded-lg border border-[var(--ui-border)] p-3 space-y-2"
                 >
-                  <div>
-                    <div className="text-sm font-semibold text-[var(--ui-heading)]">
-                      {item.resident.name}
-                    </div>
-                    <div className="text-xs text-[var(--ui-muted)]">
-                      {fmtMoney(item.amount, cur)} · {item.label} · {item.dueDate}
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-[var(--ui-heading)]">
+                          {item.resident.name}
+                        </span>
+                        <StatusLabel
+                          tone={
+                            item.kind === 'overdue'
+                              ? 'red'
+                              : item.kind === 'grace' || item.kind === 'today'
+                                ? 'amber'
+                                : 'neutral'
+                          }
+                        >
+                          {item.kind === 'overdue'
+                            ? `Late ${item.daysPastGrace}d`
+                            : item.kind === 'grace'
+                              ? 'Grace period'
+                              : item.kind === 'today'
+                                ? 'Due today'
+                                : `In ${item.days}d`}
+                        </StatusLabel>
+                      </div>
+                      <div className="text-xs text-[var(--ui-muted)] mt-0.5">
+                        {fmtMoney(item.amount, cur)} · {item.label} · due {item.dueDate} · grace ends {item.graceEndDate}
+                      </div>
+                      {item.missedMonths.length > 0 && (
+                        <div className="text-[11px] font-medium text-[#A23B36] dark:text-[#F49B96] mt-0.5">
+                          Missed: {item.missedMonths.join(', ')}
+                        </div>
+                      )}
+                      <div className="text-[11px] text-[var(--ui-subtle)] mt-0.5">
+                        {item.timeframeSummary}
+                      </div>
                     </div>
                   </div>
-                  <div className="flex gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => {
+                        const notif = buildManualLateReminderNotification(state, item.resident);
+                        if (!notif) return;
+                        updateState((d) => {
+                          d.notifications = [...(d.notifications || []), notif];
+                          if (!d.rem.includes(item.key)) d.rem.push(item.key);
+                          if (d.rem.length > 200) d.rem = d.rem.slice(-200);
+                        });
+                        notify(`In-app reminder sent to ${item.resident.name}.`, 'success');
+                      }}
+                    >
+                      <Bell className="w-3.5 h-3.5" />
+                      Send in-app reminder
+                    </Button>
                     {item.resident.phone && (
                       <a
                         href={waLink(item.resident.phone, msg, state.cfg.cc)}
@@ -2406,11 +3566,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                         rel="noreferrer"
                       >
                         <Button
-                          variant="primary"
+                          variant="secondary"
                           size="sm"
                           onClick={() => {
                             updateState((d) => {
                               if (!d.rem.includes(item.key)) d.rem.push(item.key);
+                              if (d.rem.length > 200) d.rem = d.rem.slice(-200);
                             });
                           }}
                         >
@@ -2420,11 +3581,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       </a>
                     )}
                     <Button
-                      variant="secondary"
+                      variant="ghost"
                       size="sm"
                       onClick={() =>
                         updateState((d) => {
                           if (!d.rem.includes(item.key)) d.rem.push(item.key);
+                          if (d.rem.length > 200) d.rem = d.rem.slice(-200);
                         })
                       }
                     >
@@ -2529,6 +3691,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                           cat: r.cat,
                           pref: r.pref,
                           extra: {
+                            ownerUid: r.ownerUid,
                             preferredName: r.preferredName,
                             dob: r.dob,
                             address: r.address,
@@ -2641,8 +3804,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       <Modal
         open={yearAdvanceOpen}
         onClose={() => setYearAdvanceOpen(false)}
-        title="Annual academic year advancement"
-        subtitle="Update active student years ahead of a new academic year (Year 1 → Year 5 Honours)."
+        title="Queue student academic year confirmation"
+        subtitle="Send a confirmation prompt to Year 1–Year 4 students so repeating students can opt out before cohort tags activate."
         maxWidth="max-w-lg"
       >
         <div className="space-y-3">
@@ -2691,7 +3854,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             </Button>
             {advanceCandidates.length > 0 && (
               <Button variant="primary" onClick={handleConfirmYearAdvance}>
-                Advance selected students
+                Send year confirmation prompt
               </Button>
             )}
           </div>
@@ -2863,70 +4026,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         </div>
       </Modal>
 
-      {/* Semester End Rollover Modal */}
-      <Modal
-        open={semEndOpen}
-        onClose={() => setSemEndOpen(false)}
-        title={`Semester end · ${state.cfg.end}`}
-        subtitle="Approve continuing renewals before starting the next semester."
-        maxWidth="max-w-lg"
-      >
-        <div className="space-y-3">
-          {activeResidents.map((s) => {
-            const fin = getResidentFinancials(state, s);
-            const owed = fin.outstandingBalance + fin.damageOutstanding;
-            return (
-              <div
-                key={s.id}
-                className="rounded-lg border border-[var(--ui-border)] p-3 flex flex-wrap items-center justify-between gap-2"
-              >
-                <div>
-                  <div className="font-semibold text-sm text-[var(--ui-heading)]">{s.name}</div>
-                  <div className="text-xs text-[var(--ui-muted)]">
-                    {s.ren?.st || 'No response yet'} ·{' '}
-                    {owed > 0 ? `Owes ${fmtMoney(owed, cur)}` : 'Settled'}
-                  </div>
-                </div>
-                <div className="flex gap-1.5">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() =>
-                      updateState((d) => {
-                        const target = d.students.find((x) => x.id === s.id);
-                        if (target) target.ren = { st: 'Renewal approved', at: today() };
-                      })
-                    }
-                  >
-                    Approve renewal
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() =>
-                      updateState((d) => {
-                        const target = d.students.find((x) => x.id === s.id);
-                        if (target) target.ren = { st: 'Leaving', at: today() };
-                      })
-                    }
-                  >
-                    Leaving
-                  </Button>
-                </div>
-              </div>
-            );
-          })}
-          <div className="flex justify-end gap-2 pt-3 border-t border-[var(--ui-border)]">
-            <Button variant="secondary" onClick={() => setSemEndOpen(false)}>
-              Close
-            </Button>
-            <Button variant="gold" onClick={handleRollSemester}>
-              Start next semester
-            </Button>
-          </div>
-        </div>
-      </Modal>
-
       {/* Audit Log Modal */}
       <Modal
         open={auditOpen}
@@ -2993,6 +4092,62 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             });
           });
           notify('All records cleared.', 'info');
+        }}
+      />
+
+      {samplePortalOpen && (
+        <SampleResidentPortalView
+          sandbox={sampleSandbox}
+          onUpdateSandboxState={handleUpdateSampleSandbox}
+          onChangeScenario={handleChangeSampleScenario}
+          onResetSandbox={handleResetSampleSandbox}
+          onClose={() => {
+            onRevertThemePreview();
+            setSamplePortalOpen(false);
+          }}
+          notify={notify}
+          onPreviewTheme={onPreviewTheme}
+          onRevertThemePreview={onRevertThemePreview}
+        />
+      )}
+      <SlideshowManagerModal
+        open={slidesModalOpen}
+        onClose={() => setSlidesModalOpen(false)}
+        slides={state.slides || []}
+        notify={notify}
+        onSaveSlides={async (nextSlides) => {
+          const mutate = (d: HostelState) => {
+            d.slides = nextSlides;
+            d.log.push({
+              t: new Date().toISOString(),
+              m: `Home slideshow updated (${nextSlides.filter((s) => s.active).length} active slides)`,
+              actor: 'Administrator',
+              cat: 'System',
+            });
+          };
+          if (updateStateAndSync) {
+            return await updateStateAndSync(mutate);
+          }
+          const ok = updateState(mutate);
+          return {
+            localOk: ok,
+            cloudStatus: ok ? 'local_only' : 'error',
+            message: ok ? 'Saved on this device only.' : 'Could not save slides.',
+          };
+        }}
+      />
+      <SemesterManagerModal
+        open={semesterModalOpen}
+        onClose={() => setSemesterModalOpen(false)}
+        state={state}
+        updateState={updateState}
+        updateStateAndSync={updateStateAndSync}
+        notify={notify}
+        initialMode={semesterModalMode}
+        onInspectCheckout={(rid) => {
+          setSemesterModalOpen(false);
+          setAutoOpenCheckoutResidentId(rid);
+          setTab('inventory');
         }}
       />
     </div>

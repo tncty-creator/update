@@ -26,6 +26,7 @@ import {
   residentStayRange,
   reverseJournal,
 } from '../lib/ledger';
+import { computeNextSemesterDraft } from '../lib/semester';
 import type {
   HostelState,
   HolidayStay,
@@ -318,6 +319,17 @@ export const ResidentFormModal: React.FC<
                 note: `Admitted to ${room.name} (${un})`,
               },
             ];
+            // Re-link any check-in checklist submitted during onboarding to the approved resident & room
+            if (Array.isArray(d.inventoryInspections)) {
+              d.inventoryInspections.forEach((insp) => {
+                if (insp.sid === prefill.rid) {
+                  insp.sid = id;
+                  insp.roomId = roomId;
+                  if (reg.ownerUid && !insp.ownerUid) insp.ownerUid = reg.ownerUid;
+                  if (cleanEmail && !insp.ownerEmail) insp.ownerEmail = cleanEmail;
+                }
+              });
+            }
           }
         }
 
@@ -448,11 +460,11 @@ export const ResidentFormModal: React.FC<
                 onChange={(e) => setAcademicYear(e.target.value)}
                 className={inputCls}
               >
-                <option value="1">Year 1 (Fresher)</option>
-                <option value="2">Year 2 (Contie)</option>
-                <option value="3">Year 3 (Associate)</option>
-                <option value="4">Year 4 (Ambuye Finale & Galanta)</option>
-                <option value="5">Year 5 (Honours)</option>
+                <option value="1">Year 1 (FRESHMAN)</option>
+                <option value="2">Year 2 (CONTIE)</option>
+                <option value="3">Year 3 (ASSOCIATE)</option>
+                <option value="4">Year 4 (AMBUYE FINALE)</option>
+                <option value="5">Year 5 (GALANTA)</option>
                 <option value="">Research / Other stage</option>
               </select>
             </Field>
@@ -648,23 +660,30 @@ export const CredentialsModal: React.FC<{
   }
 
   const greetingName = resident.preferredName?.trim() || resident.name.split(' ')[0];
+  const hostelBrand = state.cfg.shortName?.trim() || 'TNCTY';
+  const googleLine = resident.email
+    ? `Please open the app using your Google account registered with ${hostelBrand}: ${resident.email}`
+    : `Please open the app and tap "Continue with Google" using the Google account registered with ${hostelBrand}.`;
   const message = isActivationFlow
     ? [
-        `Hello ${greetingName}, your ${state.cfg.name} registration has been approved!`,
-        `Resident ID / Username: ${resident.un}`,
-        activationUrl ? `Activate your account & set your password here (valid 7 days): ${activationUrl}` : '',
-        `Activation code: ${activationCode}`,
-        resident.email ? `Or tap "Continue with Google" using ${resident.email}.` : '',
+        `Welcome to ${hostelBrand} Hostel, ${greetingName}! Your resident account is ready.`,
+        googleLine,
+        cleanUrl ? `Open the ${hostelBrand} Portal here: ${cleanUrl}` : '',
+        `Resident ID: ${resident.un}`,
+        `If you prefer offline password sign-in, use activation code: ${activationCode} (valid 7 days)`,
+        activationUrl ? `Activation link: ${activationUrl}` : '',
         state.cfg.slogan ? `${state.cfg.slogan}.` : '',
       ]
         .filter(Boolean)
         .join('\n')
     : [
-        `Welcome to ${state.cfg.name}. Your resident account is active.`,
-        cleanUrl ? `Sign in here: ${cleanUrl}` : '',
-        `Username: ${resident.un} (or your WhatsApp number/email)`,
-        `Temporary password: ${tempPassword} (valid for 7 days)`,
-        `You will be asked to choose your own password on first sign-in.`,
+        `Welcome to ${hostelBrand} Hostel, ${greetingName}! Your resident account has been created.`,
+        googleLine,
+        cleanUrl ? `Open the ${hostelBrand} Portal here: ${cleanUrl}` : '',
+        `Resident ID: ${resident.un}`,
+        tempPassword
+          ? `Offline backup password (optional, valid 7 days): ${tempPassword}`
+          : '',
         state.cfg.slogan ? `${state.cfg.slogan}.` : '',
       ]
         .filter(Boolean)
@@ -812,9 +831,15 @@ export const PaymentModal: React.FC<
     if (purpose === 'damage') setPeriodLabel('Damage recovery');
     else if (purpose === 'advance')
       setPeriodLabel(monthLabel(addMonths(today(), 1).slice(0, 7)));
-    else if (purpose === 'refund') setPeriodLabel(`Refund · ${state.cfg.sem}`);
+    else if (purpose === 'reservation') {
+      const nextSem = computeNextSemesterDraft(state.cfg);
+      setPeriodLabel(`Room reservation · ${nextSem.nextSemName}`);
+      if ((state.cfg.reservationFeeAmount || 0) > 0) {
+        setAmt(String(state.cfg.reservationFeeAmount));
+      }
+    } else if (purpose === 'refund') setPeriodLabel(`Refund · ${state.cfg.sem}`);
     else setPeriodLabel(monthLabel(curYm));
-  }, [open, purpose, presetResidentId, activeResidents, state.cfg.sem]);
+  }, [open, purpose, presetResidentId, activeResidents, state.cfg]);
 
   const selectedResident = state.students.find((s) => s.id === sid);
   const isStrictMonthlyRent = selectedResident?.plan === 'strict' && purpose === 'rent';
@@ -840,6 +865,7 @@ export const PaymentModal: React.FC<
     rent: asPending ? 'Mark rental payment pending' : 'Receive rental payment',
     advance: 'Record advance rental payment',
     damage: 'Pay damage charge',
+    reservation: 'Receive reservation fee (non-refundable)',
     refund: 'Record rental refund',
   };
 
@@ -921,6 +947,13 @@ export const PaymentModal: React.FC<
           status: 'Pending',
           submittedAt: new Date().toISOString(),
         });
+        if (purpose === 'reservation') {
+          const targetRes = d.students.find((x) => x.id === selectedResident.id);
+          if (targetRes) {
+            targetRes.ren = { st: 'Reservation fee pending verification', at: date };
+            targetRes.leaving = false;
+          }
+        }
         d.log.push({
           t: new Date().toISOString(),
           m: `Pending payment recorded for ${selectedResident.name}: ${fmtMoney(amount, d.cfg.cur)}`,
@@ -963,7 +996,9 @@ export const PaymentModal: React.FC<
                   ? 'damage_payment'
                   : purpose === 'advance'
                     ? 'advance_payment'
-                    : 'rental_payment',
+                    : purpose === 'reservation'
+                      ? 'reservation_fee'
+                      : 'rental_payment',
               sourceId: payId,
               postedBy: 'Administrator',
               lines: [
@@ -980,7 +1015,9 @@ export const PaymentModal: React.FC<
                       ? '1200'
                       : purpose === 'advance'
                         ? '2000'
-                        : '1100',
+                        : purpose === 'reservation'
+                          ? '4300'
+                          : '1100',
                   debit: 0,
                   credit: amount,
                   residentId: selectedResident.id,
@@ -1006,6 +1043,17 @@ export const PaymentModal: React.FC<
         by: 'Administrator',
       };
       d.pays.push(payment);
+      if (purpose === 'reservation') {
+        const resTarget = d.students.find((x) => x.id === selectedResident.id);
+        if (resTarget) {
+          const targetSemId = (Number(d.cfg.sid) || 1) + 1;
+          resTarget.ren = { st: 'Space reserved', at: date };
+          resTarget.leaving = false;
+          resTarget.reservationFeePaidSemId = targetSemId;
+          resTarget.reservationFeeAmount = amount;
+          resTarget.reservationFeePaidAt = date;
+        }
+      }
       d.log.push({
         t: new Date().toISOString(),
         m: `${titleMap[purpose]} ${rc}: ${fmtMoney(amount, d.cfg.cur)} (${selectedResident.name})`,
@@ -1032,9 +1080,11 @@ export const PaymentModal: React.FC<
           ? 'Strictly separate from rentals — does not reduce rental balance.'
           : purpose === 'advance'
             ? 'Recorded as unearned advance rental liability covering future months.'
-            : asPending
-              ? 'Will not affect balances or income until verified.'
-              : 'Atomically updates the balanced ledger and issues an official receipt.'
+            : purpose === 'reservation'
+              ? 'Non-refundable booking fee recorded separately — does not reduce semester rental balance.'
+              : asPending
+                ? 'Will not affect balances or income until verified.'
+                : 'Atomically updates the balanced ledger and issues an official receipt.'
       }
       maxWidth="max-w-lg"
     >
@@ -1182,7 +1232,13 @@ export const PaymentModal: React.FC<
             </div>
           </Field>
         ) : (
-          <Field label="Rental period / payment description">
+          <Field
+            label={
+              purpose === 'reservation'
+                ? 'Reservation semester / description'
+                : 'Rental period / payment description'
+            }
+          >
             <input
               value={periodLabel}
               onChange={(e) => setPeriodLabel(e.target.value)}
@@ -1249,6 +1305,25 @@ export const ReversePaymentModal: React.FC<
         by: 'Administrator',
         reversalJournalId: revJe?.id,
       };
+      if (target.type === 'reservation') {
+        const resTarget = d.students.find((s) => s.id === target.sid);
+        const hasOtherResPay = d.pays.some(
+          (p) =>
+            p.id !== target.id &&
+            p.sid === target.sid &&
+            p.type === 'reservation' &&
+            !p.rev &&
+            p.sem >= d.cfg.sid
+        );
+        if (resTarget && !hasOtherResPay) {
+          delete resTarget.reservationFeePaidSemId;
+          delete resTarget.reservationFeeAmount;
+          delete resTarget.reservationFeePaidAt;
+          if (resTarget.ren?.st === 'Space reserved') {
+            delete resTarget.ren;
+          }
+        }
+      }
       d.log.push({
         t: new Date().toISOString(),
         m: `Payment REVERSED ${target.rc} (${fmtMoney(target.amt, d.cfg.cur)}): ${reason.trim()}`,

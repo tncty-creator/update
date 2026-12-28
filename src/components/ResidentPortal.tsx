@@ -16,6 +16,16 @@ import {
   ClipboardCheck,
   CalendarDays,
   Bell,
+  Trophy,
+  MessageSquareQuote,
+  Lock,
+  PartyPopper,
+  DoorOpen,
+  ChevronRight,
+  ClipboardList,
+  GraduationCap,
+  BookmarkCheck,
+  BookOpen,
 } from 'lucide-react';
 import {
   ID_TYPES,
@@ -28,10 +38,21 @@ import {
   hashPw,
   isPwStrong,
   monthLabel,
+  parseAcademicYearFromStage,
+  stageFromAcademicYear,
   today,
   uid,
 } from '../lib/constants';
-import { getNextDue, getResidentFinancials } from '../lib/ledger';
+import { getResidentFinancials } from '../lib/ledger';
+import { getResidentSemesterStayDetails } from '../lib/awards';
+import { getLatePaymentStatus } from '../lib/paymentTimeframes';
+import {
+  computeNextSemesterDraft,
+  getReservationGraceStatus,
+  isResidentConfirmedReserved,
+  isResidentReserved,
+  resolveCurrentTermInfo,
+} from '../lib/semester';
 import { clearPendingResidentLocalEdit } from '../lib/session';
 import type {
   HostelState,
@@ -42,11 +63,17 @@ import type {
   SyncOutcome,
 } from '../types';
 import { CustomizationPanel } from './CustomizationPanel';
-import { GreetingBanner } from './GreetingsView';
+import {
+  getCohortTagDisplayStatus,
+  getResidentCohortNickname,
+  isCohortTagBlockedForResident,
+} from '../lib/greetings';
 import { ResidentInventoryView } from './ResidentInventoryView';
 import { PlannerView } from './PlannerView';
+import { ResidentAwardsPortalView } from './ResidentAwardsPortalView';
 import { NotificationBellButton, NotificationsPanel } from './NotificationsCenter';
 import {
+  DEFAULT_NOTIFICATION_PREFS,
   deliverBrowserNotification,
   generateRoleNotifications,
   loadNotificationPrefs,
@@ -54,6 +81,10 @@ import {
 } from '../lib/notifications';
 import { ReceiptModal } from './ReceiptModal';
 import { CloudStatusBadge, PWAInstallButton, type CloudSyncState } from './PWAControls';
+import { MobileHeaderMenu } from './MobileHeaderMenu';
+import { BannerSlideshow } from './BannerSlideshow';
+import { RoomReservationModal } from './RoomReservationModal';
+import { FunctionGuideModal } from './FunctionGuideModal';
 import {
   BrandLogo,
   Button,
@@ -72,6 +103,7 @@ type ResTab =
   | 'damages'
   | 'inventory'
   | 'planner'
+  | 'awards'
   | 'notifications'
   | 'receipts'
   | 'profile'
@@ -94,6 +126,7 @@ interface ResidentPortalProps {
   conflictCount?: number;
   onPreviewTheme: (theme: InterfaceThemePrefs) => void;
   onRevertThemePreview: () => void;
+  sampleMode?: boolean;
 }
 
 export const ResidentPortal: React.FC<ResidentPortalProps> = ({
@@ -112,9 +145,12 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
   conflictCount = 0,
   onPreviewTheme,
   onRevertThemePreview,
+  sampleMode = false,
 }) => {
   const resident = state.students.find((s) => s.id === residentId);
   const [tab, setTab] = useState<ResTab>('home');
+  const [inventoryAutoOpen, setInventoryAutoOpen] = useState<'check_in' | 'check_out' | null>(null);
+  const [awardsSubTab, setAwardsSubTab] = useState<'awards' | 'review'>('awards');
   const [damagePopupOpen, setDamagePopupOpen] = useState(false);
   const [damagePopupShown, setDamagePopupShown] = useState(false);
   const [payModal, setPayModal] = useState<PaymentPurpose | null>(null);
@@ -126,6 +162,8 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
   const [payMonth, setPayMonth] = useState(today().slice(0, 7));
   const [payError, setPayError] = useState('');
   const [receiptPayment, setReceiptPayment] = useState<Payment | null>(null);
+  const [showReservationModal, setShowReservationModal] = useState(false);
+  const [showGuideModal, setShowGuideModal] = useState(false);
 
   // Forced password change / manual password change
   const [oldPw, setOldPw] = useState('');
@@ -158,7 +196,9 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
   const cur = state.cfg.cur;
   const prefsScopeKey = `res_${residentId}`;
   const [notifPrefs, setNotifPrefs] = useState(() =>
-    registerCurrentDevice(prefsScopeKey, loadNotificationPrefs(prefsScopeKey))
+    sampleMode
+      ? { ...DEFAULT_NOTIFICATION_PREFS, browserNotificationsEnabled: false }
+      : registerCurrentDevice(prefsScopeKey, loadNotificationPrefs(prefsScopeKey))
   );
 
   const runSyncedMutation = async (
@@ -206,7 +246,7 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
           d.notifications = [...(d.notifications || []), ...toAdd];
         }
       });
-      if (notifPrefs.browserNotificationsEnabled) {
+      if (!sampleMode && notifPrefs.browserNotificationsEnabled) {
         generated.slice(0, 2).forEach((n) => deliverBrowserNotification(n.title, n.body));
       }
     }
@@ -224,6 +264,8 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
     state.plannerItems?.length,
     state.inventoryInspections?.length,
     state.maintenanceTasks?.length,
+    state.cfg.lead,
+    state.cfg.planTimeframes,
   ]);
 
   const fin = useMemo(
@@ -231,9 +273,23 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
     [state, resident]
   );
 
-  const nextDue = useMemo(
-    () => (resident ? getNextDue(state, resident) : null),
+  const lateStatus = useMemo(
+    () => (resident ? getLatePaymentStatus(state, resident) : null),
     [state, resident]
+  );
+
+  const nextDue = useMemo(
+    () =>
+      lateStatus?.nextUnpaid
+        ? {
+            date: lateStatus.nextUnpaid.date,
+            graceEndDate: lateStatus.nextUnpaid.graceEndDate,
+            amount: lateStatus.nextUnpaid.amountRemaining,
+            label: lateStatus.nextUnpaid.label,
+            status: lateStatus.nextUnpaid.status,
+          }
+        : null,
+    [lateStatus]
   );
 
   const termsAccepted = resident?.terms?.v === state.cfg.termsV;
@@ -273,6 +329,23 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
   const myPending = state.pend.filter((p) => p.sid === resident.id);
   const myDamages = state.dmg.filter((d) => d.sid === resident.id);
   const semEndingSoon = dayDiff(state.cfg.end) <= 30 && dayDiff(state.cfg.end) >= -30;
+  const isHolidayMode = state.cfg.semesterStatus === 'holiday';
+  const stayDetails = getResidentSemesterStayDetails(resident, state);
+  const isYearPlusResident = stayDetails.semestersStayed >= 2;
+  const holidayGrace = getReservationGraceStatus(state.cfg);
+  const nextSemDraft = computeNextSemesterDraft(state.cfg);
+  const reservationFeeRequired = Math.max(
+    0,
+    Number(state.cfg.reservationFeeAmount) || 0
+  );
+  const isReservedAny = isResidentReserved(resident, nextSemDraft.nextSid);
+  const isConfirmedReserved = isResidentConfirmedReserved(
+    resident,
+    nextSemDraft.nextSid
+  );
+  const hasPendingResFee = myPending.some(
+    (p) => (!p.status || p.status === 'Pending') && p.type === 'reservation'
+  );
 
   const openSubmitPay = (purpose: PaymentPurpose) => {
     setPayError('');
@@ -280,9 +353,13 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
     setPayAmt(
       purpose === 'damage'
         ? String(fin.damageOutstanding)
-        : nextDue
-          ? String(Math.round(nextDue.amount))
-          : ''
+        : purpose === 'reservation'
+          ? reservationFeeRequired > 0
+            ? String(reservationFeeRequired)
+            : ''
+          : nextDue
+            ? String(Math.round(nextDue.amount))
+            : ''
     );
     setPayMethod('Airtel Money');
     setPayRef('');
@@ -292,7 +369,9 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
     setPayPeriod(
       purpose === 'damage'
         ? 'Damage charge payment'
-        : monthLabel(targetYm)
+        : purpose === 'reservation'
+          ? `Room reservation · ${nextSemDraft.nextSemName}`
+          : monthLabel(targetYm)
     );
     setPayModal(purpose);
   };
@@ -304,6 +383,16 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
     const ref = payRef.trim();
     if (!(amount > 0) || !ref) {
       setPayError('Enter both the amount paid and the transaction reference.');
+      return;
+    }
+    if (
+      payModal === 'reservation' &&
+      reservationFeeRequired > 0 &&
+      amount < reservationFeeRequired
+    ) {
+      setPayError(
+        `The non-refundable room reservation fee is at least ${fmtMoney(reservationFeeRequired, cur)}.`
+      );
       return;
     }
     const dup = state.pend
@@ -321,26 +410,36 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
     setSavingAction(true);
     try {
       const outcome = await runSyncedMutation((d) => {
+        const purpose = payModal || 'rent';
         d.pend.push({
           id: `pend_${uid()}`,
           sid: resident.id,
-          type: payModal || 'rent',
+          type: purpose,
           date: payDate,
           amt: amount,
           method: payMethod,
           ref,
           note: `${payMethod} · ${ref}`,
           periodLabel:
-            resident.plan === 'strict' && (payModal === 'rent' || payModal === 'advance')
+            resident.plan === 'strict' && (purpose === 'rent' || purpose === 'advance')
               ? monthLabel(payMonth)
-              : payPeriod.trim() || state.cfg.sem,
+              : purpose === 'reservation'
+                ? payPeriod.trim() || `Room reservation · ${nextSemDraft.nextSemName}`
+                : payPeriod.trim() || state.cfg.sem,
           by: 'resident',
           status: 'Pending',
           submittedAt: new Date().toISOString(),
         });
+        if (purpose === 'reservation') {
+          const target = d.students.find((x) => x.id === resident.id);
+          if (target) {
+            target.ren = { st: 'Reservation fee pending verification', at: payDate };
+            target.leaving = false;
+          }
+        }
         d.log.push({
           t: new Date().toISOString(),
-          m: `Resident submitted ${payModal} payment ${fmtMoney(amount, d.cfg.cur)} (${resident.name})`,
+          m: `Resident submitted ${purpose} payment ${fmtMoney(amount, d.cfg.cur)} (${resident.name})`,
           actor: resident.name,
           cat: 'Finance',
         });
@@ -675,6 +774,7 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
       icon: <ClipboardCheck className="w-4 h-4" />,
     },
     { id: 'planner', label: 'My Planner', icon: <CalendarDays className="w-4 h-4" /> },
+    { id: 'awards', label: 'Awards & Feedback', icon: <Trophy className="w-4 h-4" /> },
     {
       id: 'notifications',
       label: unreadNotifCount > 0 ? `Notifications (${unreadNotifCount})` : 'Notifications',
@@ -698,7 +798,9 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
             <div className="font-display font-bold text-sm truncate">
               {state.cfg.name}
             </div>
-            <div className="text-[11px] opacity-85 truncate">Resident portal</div>
+            <div className="text-[11px] opacity-85 truncate">
+              {sampleMode ? 'Sample preview' : 'Resident portal'}
+            </div>
           </div>
         </div>
         <nav className="flex-1 p-3 space-y-1">
@@ -752,37 +854,60 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-[var(--ui-sidebar-muted)] hover:bg-[var(--ui-sidebar-hover)] hover:text-[var(--ui-sidebar-text)] cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
-            Sign out
+            {sampleMode ? 'Exit sample' : 'Sign out'}
           </button>
         </div>
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="sticky top-0 z-20 h-16 bg-[var(--ui-surface)] border-b border-[var(--ui-border)] px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 no-print">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setTab('customize')}
-              title="Customize appearance & profile photo"
-              className="rounded-full hover:ring-2 hover:ring-[var(--ui-accent)] transition-all cursor-pointer shrink-0"
-            >
-              <ProfileAvatar
-                photo={resident.photo}
-                name={resident.name}
-                size="sm"
+        <header className="sticky top-0 z-20 min-h-16 py-2 bg-[var(--ui-sidebar)] text-white px-2.5 sm:px-6 lg:px-8 flex items-center justify-between gap-1.5 sm:gap-3 shadow-[0_6px_22px_-12px_rgba(16,63,61,0.55)] no-print">
+          <button
+            type="button"
+            onClick={() => setTab('customize')}
+            title="Customize appearance & profile photo"
+            className="rounded-full ring-2 ring-white/25 hover:ring-[#C6A15B] transition-all cursor-pointer shrink-0"
+          >
+            <ProfileAvatar
+              photo={resident.photo}
+              name={resident.name}
+              size="sm"
+              className="!border-white/20 !bg-[#E7F2F0] !text-[#103F3D]"
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTab('profile')}
+            className="min-w-0 flex-1 max-w-md sm:max-w-lg mx-auto min-h-[42px] sm:min-h-[44px] rounded-2xl sm:rounded-full bg-white/12 hover:bg-white/18 border border-white/18 pl-1.5 pr-3 sm:pl-2 sm:pr-4 py-1 flex items-center justify-start sm:justify-center gap-2 sm:gap-2.5 transition-colors cursor-pointer"
+          >
+            <span className="bg-white rounded-lg p-0.5 sm:p-1 shrink-0 shadow-xs flex items-center justify-center">
+              <BrandLogo
+                className="h-6 sm:h-7 w-auto"
+                alt={state.cfg.name || 'Hostel logo'}
               />
-            </button>
-            <div className="min-w-0">
-              <div className="font-display font-semibold text-sm sm:text-base text-[var(--ui-heading)] truncate">
-                Hello, {getPreferredFirstName(resident)}
-              </div>
-              <div className="text-xs text-[var(--ui-muted)] truncate">
-                {resident.un} · {room ? room.name : 'Room pending'} · {state.cfg.sem}
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="hidden sm:block">
+            </span>
+            <span className="font-display font-semibold text-[11.5px] sm:text-sm text-white min-w-0 leading-[1.2] text-left line-clamp-2 sm:line-clamp-none sm:truncate">
+              {(() => {
+                const showTag =
+                  !isCohortTagBlockedForResident(resident) &&
+                  getCohortTagDisplayStatus(state.cfg).show;
+                const cohortTag = showTag
+                  ? getResidentCohortNickname(resident, state.cfg).replace(/!+$/, '').trim()
+                  : '';
+                const firstName = getPreferredFirstName(resident);
+                return cohortTag ? (
+                  <>
+                    Hello, <span className="text-[#F0D38E]">{cohortTag}</span> {firstName}
+                  </>
+                ) : (
+                  `Hello, ${firstName}`
+                );
+              })()}
+            </span>
+          </button>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <div className="hidden md:block">
               <CloudStatusBadge
                 syncState={syncState}
                 cloudEmail={cloudEmail}
@@ -792,22 +917,568 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                 onOpenConflicts={onOpenConflicts}
               />
             </div>
+            <div className="hidden sm:inline-flex">
+              <PWAInstallButton variant="dark" compact />
+            </div>
             <NotificationBellButton
+              variant="brand"
               unreadCount={unreadNotifCount}
               onClick={() => setTab('notifications')}
             />
-            <Button variant="secondary" size="sm" onClick={() => openSubmitPay('rent')}>
-              <Plus className="w-3.5 h-3.5" />
-              Submit payment
-            </Button>
+            <button
+              type="button"
+              onClick={onSignOut}
+              aria-label={sampleMode ? 'Exit sample' : 'Sign out'}
+              title={sampleMode ? 'Exit sample' : 'Sign out'}
+              className="hidden sm:inline-flex items-center gap-1.5 h-10 px-2.5 xl:px-3.5 rounded-full bg-white/14 hover:bg-white/24 border border-white/20 text-white transition-colors cursor-pointer shrink-0"
+            >
+              <LogOut className="w-4 h-4 shrink-0" />
+              <span className="hidden xl:inline text-xs font-medium">
+                {sampleMode ? 'Exit sample' : 'Sign out'}
+              </span>
+            </button>
+
+            <MobileHeaderMenu
+              variant="brand"
+              unreadCount={0}
+              insertInstallBeforeId="customize"
+              actions={[
+                {
+                  id: 'submit-payment',
+                  label: 'Submit payment',
+                  icon: <Plus className="w-4 h-4 shrink-0" />,
+                  onClick: () => openSubmitPay('rent'),
+                },
+                {
+                  id: 'notifications',
+                  label: 'Notifications',
+                  icon: <Bell className="w-4 h-4 shrink-0" />,
+                  badge: unreadNotifCount,
+                  onClick: () => setTab('notifications'),
+                },
+                {
+                  id: 'customize',
+                  label: 'Customize & photo',
+                  icon: <Palette className="w-4 h-4 shrink-0" />,
+                  onClick: () => setTab('customize'),
+                },
+                {
+                  id: 'sign-out',
+                  label: sampleMode ? 'Exit sample' : 'Sign out',
+                  icon: <LogOut className="w-4 h-4 shrink-0" />,
+                  tone: 'danger',
+                  dividerBefore: true,
+                  onClick: onSignOut,
+                },
+              ]}
+            />
           </div>
         </header>
+
+        {/* Clear Semester / Holiday Status Bar (accounts remain active year-round) */}
+        <div
+          className={`border-b px-4 sm:px-6 lg:px-8 py-2.5 ${
+            isHolidayMode
+              ? 'bg-[#FCF7EC] border-[#E6D5AE] text-[#7D5E23] dark:bg-[#3A2B12] dark:border-[#6E5322] dark:text-[#F4C46B]'
+              : 'bg-[#ECF6F1] border-[#CBE5D8] text-[#1D5A40] dark:bg-[#173528] dark:border-[#245942] dark:text-[#7AD3A8]'
+          }`}
+        >
+          <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span
+                className={`inline-block w-2 h-2 rounded-full shrink-0 ${
+                  isHolidayMode ? 'bg-[#C28A28] dark:bg-[#F4C46B]' : 'bg-[#226B4C] dark:bg-[#7AD3A8]'
+                }`}
+              />
+              {isHolidayMode ? (
+                <span>
+                  <strong className="font-semibold">Holiday Status · Between Semesters</strong>
+                  {' — '}Your account remains active and you can still make payments during this period.
+                  {state.cfg.holidayNotice ? ` (${state.cfg.holidayNotice})` : ''}
+                </span>
+              ) : (
+                <span>
+                  {(() => {
+                    const termInfo = resolveCurrentTermInfo(state.cfg);
+                    return (
+                      <>
+                        <strong className="font-semibold">
+                          Active Semester: {state.cfg.sem}
+                        </strong>
+                        {' · '}
+                        <span className="font-medium">
+                          {termInfo.academicYearLabel} (Sem {termInfo.semesterNumberInYear})
+                        </span>
+                        {' · '}
+                        <span className="tabular-nums">
+                          {state.cfg.start} → {state.cfg.end}
+                        </span>
+                      </>
+                    );
+                  })()}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {isYearPlusResident && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--ui-surface)] border border-[var(--ui-border)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--ui-accent)]">
+                  1 Year+ Resident · {stayDetails.semestersStayed} sems
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-10 max-w-5xl w-full mx-auto">
           {/* HOME */}
           {tab === 'home' && (
-            <div className="space-y-5 animate-view-in">
-              <GreetingBanner state={state} role="student" resident={resident} />
+            <div className="space-y-4 sm:space-y-5 animate-view-in">
+              {/* Unified Banner Slideshow + Personalized Quotations & Messages */}
+              <BannerSlideshow
+                slides={state.slides || []}
+                state={state}
+                role="student"
+                resident={resident}
+                hostelName={state.cfg.name || 'TENACITY Hostel'}
+                slogan={state.cfg.slogan}
+                onNavigateTab={(target) => {
+                  if (target === 'pay') {
+                    openSubmitPay('rent');
+                  } else if (target === 'inventory') {
+                    setInventoryAutoOpen('check_out');
+                    setTab('inventory');
+                  } else {
+                    setTab(target as ResTab);
+                  }
+                }}
+              />
+
+              {/* Academic Year Confirmation Prompt (protects repeating students before cohort tags show) */}
+              {resident.yearConfirmationPending && (() => {
+                const rawFrom =
+                  resident.yearRolloverFromYear ??
+                  resident.academicYear ??
+                  parseAcademicYearFromStage(resident.stg) ??
+                  1;
+                const fromYr = (rawFrom >= 1 && rawFrom <= 4 ? rawFrom : 1) as 1 | 2 | 3 | 4;
+                const rawTo = resident.yearRolloverToYear ?? Math.min(5, fromYr + 1);
+                const toYr = (rawTo >= 2 && rawTo <= 5 ? rawTo : 2) as 2 | 3 | 4 | 5;
+                return (
+                  <div className="rounded-2xl border-2 border-[var(--ui-accent)]/60 bg-[var(--ui-accent-soft)]/50 p-4 sm:p-5 space-y-3">
+                    <div className="flex items-start gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-[var(--ui-accent)] text-[var(--ui-accent-contrast)] flex items-center justify-center shrink-0">
+                        <GraduationCap className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="text-sm sm:text-base font-bold text-[var(--ui-heading)]">
+                          Confirm your academic year for {resolveCurrentTermInfo(state.cfg).academicYearLabel}
+                        </div>
+                        <p className="text-xs sm:text-sm text-[var(--ui-ink)] leading-relaxed">
+                          We moved into a new academic year. Please confirm whether you progressed from{' '}
+                          <strong>Year {fromYr}</strong> to <strong>Year {toYr}</strong>, or if you are repeating{' '}
+                          <strong>Year {fromYr}</strong>. Cohort name tags and milestone messages stay paused until you confirm.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={savingAction}
+                        onClick={async () => {
+                          setSavingAction(true);
+                          try {
+                            const outcome = await runSyncedMutation((d) => {
+                              const target = d.students.find((x) => x.id === resident.id);
+                              if (target) {
+                                target.academicYear = toYr;
+                                target.stg = stageFromAcademicYear(toYr);
+                                target.academicYearUpdatedAt = today();
+                                target.yearConfirmationPending = false;
+                                target.yearConfirmationStatus = 'confirmed';
+                              }
+                            });
+                            if (outcome.localOk) {
+                              notify(
+                                outcome.cloudStatus === 'synced'
+                                  ? `Updated your profile to Year ${toYr}.`
+                                  : outcome.message,
+                                outcome.cloudStatus === 'synced' ? 'success' : 'info'
+                              );
+                            }
+                          } finally {
+                            setSavingAction(false);
+                          }
+                        }}
+                      >
+                        Yes, I moved to Year {toYr}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={savingAction}
+                        onClick={async () => {
+                          setSavingAction(true);
+                          try {
+                            const outcome = await runSyncedMutation((d) => {
+                              const target = d.students.find((x) => x.id === resident.id);
+                              if (target) {
+                                target.academicYear = fromYr;
+                                target.stg = stageFromAcademicYear(fromYr);
+                                target.academicYearUpdatedAt = today();
+                                target.yearConfirmationPending = false;
+                                target.yearConfirmationStatus = 'repeating';
+                              }
+                            });
+                            if (outcome.localOk) {
+                              notify(
+                                outcome.cloudStatus === 'synced'
+                                  ? `Kept your profile at Year ${fromYr}. All the best with your studies!`
+                                  : outcome.message,
+                                outcome.cloudStatus === 'synced' ? 'success' : 'info'
+                              );
+                            }
+                          } finally {
+                            setSavingAction(false);
+                          }
+                        }}
+                      >
+                        No, I am repeating Year {fromYr}
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Quick Links Card (circular tinted icon grid matching mobile reference) */}
+              <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-2xl p-4 sm:p-5 shadow-[0_6px_22px_-16px_rgba(16,63,61,0.22)]">
+                <div className="flex items-center justify-between gap-2 mb-3.5">
+                  <h2 className="font-display font-semibold text-base text-[var(--ui-heading)]">
+                    Quick links
+                  </h2>
+                  <span className="text-[11px] text-[var(--ui-muted)] truncate">
+                    {resident.un} · {room ? room.name : 'Room pending'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-y-4 gap-x-2">
+                  {[
+                    {
+                      id: 'pay-rent',
+                      label: 'Pay Rent',
+                      icon: <Wallet className="w-5 h-5" />,
+                      tone: 'bg-[var(--ui-accent-soft)] text-[var(--ui-accent)]',
+                      onClick: () => openSubmitPay('rent'),
+                    },
+                    {
+                      id: 'checkout',
+                      label: 'Room Checkout',
+                      icon: <DoorOpen className="w-5 h-5" />,
+                      tone: 'bg-[#FAF3E4] text-[#8F7030] dark:bg-[#3A2B12] dark:text-[#F4C46B]',
+                      onClick: () => {
+                        setInventoryAutoOpen('check_out');
+                        setTab('inventory');
+                      },
+                    },
+                    {
+                      id: 'receipts',
+                      label: 'Receipts',
+                      icon: <ReceiptText className="w-5 h-5" />,
+                      tone: 'bg-[#E6F4ED] text-[#226B4C] dark:bg-[#173528] dark:text-[#7AD3A8]',
+                      onClick: () => setTab('receipts'),
+                    },
+                    {
+                      id: 'awards',
+                      label: 'Awards',
+                      icon: <Trophy className="w-5 h-5" />,
+                      tone: 'bg-[#FCF2DF] text-[#9A631A] dark:bg-[#3B2A14] dark:text-[#F4C46B]',
+                      onClick: () => {
+                        setAwardsSubTab('awards');
+                        setTab('awards');
+                      },
+                    },
+                    {
+                      id: 'damages',
+                      label: 'Damages',
+                      icon: <AlertTriangle className="w-5 h-5" />,
+                      tone:
+                        fin.damageOutstanding > 0
+                          ? 'bg-[#FAE9E8] text-[#A23B36] dark:bg-[#3B1E1D] dark:text-[#F49B96]'
+                          : 'bg-[var(--ui-surface-subtle)] text-[var(--ui-muted)]',
+                      onClick: () => setTab('damages'),
+                    },
+                    {
+                      id: 'checklist',
+                      label: 'Checklist',
+                      icon: <ClipboardList className="w-5 h-5" />,
+                      tone: 'bg-[var(--ui-accent-soft)] text-[var(--ui-accent)]',
+                      onClick: () => {
+                        setInventoryAutoOpen('check_in');
+                        setTab('inventory');
+                      },
+                    },
+                    {
+                      id: 'planner',
+                      label: 'Planner',
+                      icon: <CalendarDays className="w-5 h-5" />,
+                      tone: 'bg-[#EEF2FF] text-[#3B5BDB] dark:bg-[#1E2540] dark:text-[#8BA3F7]',
+                      onClick: () => setTab('planner'),
+                    },
+                    {
+                      id: 'profile',
+                      label: 'Profile',
+                      icon: <User className="w-5 h-5" />,
+                      tone: 'bg-[var(--ui-surface-subtle)] text-[var(--ui-heading)]',
+                      onClick: () => setTab('profile'),
+                    },
+                  ].map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={item.onClick}
+                      className="flex flex-col items-center gap-1.5 group cursor-pointer active:scale-95 transition-transform"
+                    >
+                      <div
+                        className={`w-12 h-12 sm:w-13 sm:h-13 rounded-full flex items-center justify-center transition-all group-hover:shadow-sm ${item.tone}`}
+                      >
+                        {item.icon}
+                      </div>
+                      <span className="text-[11px] sm:text-xs font-medium text-[var(--ui-heading)] text-center leading-tight line-clamp-2">
+                        {item.label}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Stacked Metric & Action Pill Rows (clean TNM-style premium rows) */}
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => (fin.outstandingBalance > 0 ? openSubmitPay('rent') : setTab('payments'))}
+                  className="w-full bg-[var(--ui-surface)] border border-[var(--ui-border)] hover:border-[var(--ui-accent)] rounded-2xl px-4 py-3.5 flex items-center gap-3.5 text-left transition-all shadow-[0_4px_18px_-14px_rgba(16,63,61,0.2)] cursor-pointer active:scale-[0.99]"
+                >
+                  <div className="w-11 h-11 rounded-xl bg-[var(--ui-accent-soft)] text-[var(--ui-accent)] flex items-center justify-center shrink-0">
+                    <Wallet className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-lg sm:text-xl font-bold font-mono tabular-nums text-[var(--ui-heading)] leading-tight">
+                      {fmtMoney(
+                        fin.creditBalance > 0 ? fin.creditBalance : fin.outstandingBalance,
+                        cur
+                      )}
+                    </div>
+                    <div className="text-xs text-[var(--ui-muted)] truncate mt-0.5">
+                      {fin.creditBalance > 0 ? 'Advance credit balance' : 'Rental balance'} · Paid{' '}
+                      {fmtMoney(fin.totalReceived, cur)}
+                      {(resident.carryCredit || 0) > 0 &&
+                        ` (includes ${fmtMoney(resident.carryCredit || 0, cur)} prior credit)`}
+                    </div>
+                  </div>
+                  <div className="inline-flex items-center gap-1 text-xs sm:text-sm font-semibold text-[var(--ui-accent)] shrink-0">
+                    <span>{fin.outstandingBalance > 0 ? 'Pay now' : 'Details'}</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTab('damages')}
+                  className="w-full bg-[var(--ui-surface)] border border-[var(--ui-border)] hover:border-[var(--ui-accent)] rounded-2xl px-4 py-3.5 flex items-center gap-3.5 text-left transition-all shadow-[0_4px_18px_-14px_rgba(16,63,61,0.2)] cursor-pointer active:scale-[0.99]"
+                >
+                  <div
+                    className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
+                      fin.damageOutstanding > 0
+                        ? 'bg-[#FAE9E8] text-[#A23B36] dark:bg-[#3B1E1D] dark:text-[#F49B96]'
+                        : 'bg-[#E6F4ED] text-[#226B4C] dark:bg-[#173528] dark:text-[#7AD3A8]'
+                    }`}
+                  >
+                    <AlertTriangle className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-lg sm:text-xl font-bold font-mono tabular-nums text-[var(--ui-heading)] leading-tight">
+                      {fmtMoney(fin.damageOutstanding, cur)}
+                    </div>
+                    <div className="text-xs text-[var(--ui-muted)] truncate mt-0.5">
+                      Damages owed · Separate from rentals
+                    </div>
+                  </div>
+                  <div
+                    className={`inline-flex items-center gap-1 text-xs sm:text-sm font-semibold shrink-0 ${
+                      fin.damageOutstanding > 0
+                        ? 'text-[#A23B36] dark:text-[#F49B96]'
+                        : 'text-[var(--ui-accent)]'
+                    }`}
+                  >
+                    <span>{fin.damageOutstanding > 0 ? 'Clear' : 'View'}</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInventoryAutoOpen('check_out');
+                    setTab('inventory');
+                  }}
+                  className="w-full bg-[var(--ui-surface)] border border-[var(--ui-border)] hover:border-[var(--ui-accent)] rounded-2xl px-4 py-3.5 flex items-center gap-3.5 text-left transition-all shadow-[0_4px_18px_-14px_rgba(16,63,61,0.2)] cursor-pointer active:scale-[0.99]"
+                >
+                  <div className="w-11 h-11 rounded-xl bg-[#FAF3E4] text-[#8F7030] dark:bg-[#3A2B12] dark:text-[#F4C46B] flex items-center justify-center shrink-0">
+                    <DoorOpen className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm sm:text-base font-bold text-[var(--ui-heading)] leading-tight truncate">
+                      {resident.ren?.st || 'Room Checkout & Reservation'}
+                    </div>
+                    <div className="text-xs text-[var(--ui-muted)] truncate mt-0.5">
+                      {room ? room.name : 'Room pending'} · Staff inspection & next semester space
+                    </div>
+                  </div>
+                  <div className="inline-flex items-center gap-1 text-xs sm:text-sm font-semibold text-[#8F7030] dark:text-[#F4C46B] shrink-0">
+                    <span>Checkout</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </div>
+                </button>
+              </div>
+
+              {state.cfg.rentalAdjustmentNotice?.trim() && (
+                <div className="rounded-2xl border border-[#E6D5AE] dark:border-[#6E5322] bg-[#FCF7EC] dark:bg-[#3A2B12] p-4 flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="text-xs font-semibold uppercase tracking-wide text-[#7D5E23] dark:text-[#F4C46B]">
+                      Rental adjustment notice · {state.cfg.sem}
+                    </div>
+                    <p className="text-xs sm:text-sm text-[#614717] dark:text-[#F9E3B4] leading-relaxed">
+                      {state.cfg.rentalAdjustmentNotice.trim()}
+                    </p>
+                    <p className="text-[11px] text-[#7D5E23]/90 dark:text-[#F4C46B]/85 tabular-nums">
+                      Standard rates: Single {fmtMoney(state.cfg.rS, cur)} · Shared {fmtMoney(state.cfg.rD, cur)} · Monthly {fmtMoney(state.cfg.rM, cur)}
+                    </p>
+                  </div>
+                  <Button
+                    variant="gold"
+                    size="sm"
+                    onClick={() => setTab('payments')}
+                  >
+                    View payments
+                  </Button>
+                </div>
+              )}
+
+              {(() => {
+                const myWins = (state.awardWinners || []).filter(
+                  (w) => w.nomineeSid === resident.id
+                );
+                if (myWins.length === 0) return null;
+                return (
+                  <div className="rounded-2xl border-2 border-amber-400/70 bg-gradient-to-r from-amber-50 via-yellow-50 to-amber-100/70 dark:from-amber-950/60 dark:via-yellow-950/40 dark:to-amber-900/40 p-4 sm:p-5 space-y-3 shadow-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <ProfileAvatar
+                          photo={resident.photo || myWins[0].nomineePhoto}
+                          name={resident.name}
+                          size="md"
+                          className="ring-2 ring-amber-400"
+                        />
+                        <div className="min-w-0">
+                          <div className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-800 dark:text-amber-300">
+                            <PartyPopper className="w-3.5 h-3.5" />
+                            Congratulations, {getPreferredFirstName(resident)}!
+                          </div>
+                          <div className="text-sm font-bold text-[var(--ui-heading)]">
+                            You won {myWins.length}{' '}
+                            {myWins.length === 1 ? 'End-of-Year Award' : 'End-of-Year Awards'}!
+                          </div>
+                        </div>
+                      </div>
+                      <Button
+                        variant="gold"
+                        size="sm"
+                        onClick={() => {
+                          setAwardsSubTab('awards');
+                          setTab('awards');
+                        }}
+                      >
+                        <Trophy className="w-3.5 h-3.5" />
+                        View Award &amp; Honours
+                      </Button>
+                    </div>
+                    <div className="space-y-2">
+                      {myWins.map((win) => (
+                        <div
+                          key={win.id}
+                          className="rounded-xl bg-white/85 dark:bg-slate-900/70 border border-amber-300/70 dark:border-amber-700/50 px-3.5 py-2.5 text-xs space-y-1"
+                        >
+                          <div className="font-bold text-[var(--ui-heading)] flex items-center justify-between gap-2">
+                            <span>
+                              {win.categoryIcon || '🏆'} {win.categoryTitle}
+                            </span>
+                            <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                              {win.voteCount} {win.voteCount === 1 ? 'vote' : 'votes'} ({win.votePercent}%)
+                            </span>
+                          </div>
+                          <p className="text-[var(--ui-ink)] leading-relaxed">
+                            {win.congratsMessage}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+              {lateStatus && lateStatus.missedItems.length > 0 && (
+                <div className="rounded-xl border border-[#E7C8C6] dark:border-[#6E3532] bg-[#FAE9E8] dark:bg-[#3B1E1D] p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-semibold text-[#A23B36] dark:text-[#F49B96]">
+                      Late payment reminder: {fmtMoney(lateStatus.totalLateAmount, cur)} overdue
+                    </div>
+                    <div className="text-xs text-[#A23B36]/90 dark:text-[#F49B96]/90 mt-0.5">
+                      Missed period{lateStatus.missedMonthLabels.length === 1 ? '' : 's'}:{' '}
+                      <strong>{lateStatus.missedMonthLabels.join(', ')}</strong> ({lateStatus.maxDaysLate} day(s) past grace period).
+                    </div>
+                    <div className="text-[11px] text-[#A23B36]/80 dark:text-[#F49B96]/80 mt-0.5">
+                      Plan timeframe: {lateStatus.timeframeSummary}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      onClick={() => openSubmitPay('rent')}
+                    >
+                      Pay overdue now
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setTab('payments')}
+                    >
+                      View schedule
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {lateStatus && lateStatus.missedItems.length === 0 && lateStatus.graceItems.length > 0 && (
+                <div className="rounded-xl border border-[#E6D5AE] dark:border-[#6E5322] bg-[#FCF7EC] dark:bg-[#3A2B12] p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-semibold text-[#7D5E23] dark:text-[#F4C46B]">
+                      Grace period active: {lateStatus.graceItems[0].monthLabel}
+                    </div>
+                    <div className="text-xs text-[#7D5E23]/90 dark:text-[#F4C46B]/90 mt-0.5">
+                      {fmtMoney(lateStatus.graceItems[0].amountRemaining, cur)} was due on{' '}
+                      {lateStatus.graceItems[0].date}. Pay by{' '}
+                      <strong>{lateStatus.graceItems[0].graceEndDate}</strong> to avoid being marked late.
+                    </div>
+                  </div>
+                  <Button
+                    variant="gold"
+                    size="sm"
+                    onClick={() => openSubmitPay('rent')}
+                  >
+                    Submit payment
+                  </Button>
+                </div>
+              )}
+
               {fin.damageOutstanding > 0 && (
                 <div className="rounded-xl border border-[#E7C8C6] dark:border-[#6E3532] bg-[#FAE9E8] dark:bg-[#3B1E1D] p-4 flex flex-wrap items-center justify-between gap-3">
                   <div>
@@ -828,121 +1499,188 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                 </div>
               )}
 
-              {semEndingSoon && (
-                <div className="rounded-xl border border-[#E6D5AE] dark:border-[#6E5322] bg-[#FCF7EC] dark:bg-[#3A2B12] p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-semibold text-[#7D5E23] dark:text-[#F4C46B]">
-                      Semester ends {state.cfg.end}
+              {(semEndingSoon || isHolidayMode) && (
+                <div
+                  className={`rounded-xl border p-4 flex flex-wrap items-center justify-between gap-3 ${
+                    holidayGrace.isExpired && !isReservedAny
+                      ? 'border-[#E7C8C6] dark:border-[#6E3532] bg-[#FAE9E8] dark:bg-[#3B1E1D]'
+                      : isConfirmedReserved
+                        ? 'border-[#CBE4D7] dark:border-[#2B5E47] bg-[#ECF6F1] dark:bg-[#173528]'
+                        : 'border-[#E6D5AE] dark:border-[#6E5322] bg-[#FCF7EC] dark:bg-[#3A2B12]'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div
+                      className={`text-sm font-semibold flex flex-wrap items-center gap-2 ${
+                        holidayGrace.isExpired && !isReservedAny
+                          ? 'text-[#A23B36] dark:text-[#F49B96]'
+                          : isConfirmedReserved
+                            ? 'text-[#1D5A40] dark:text-[#7AD3A8]'
+                            : 'text-[#7D5E23] dark:text-[#F4C46B]'
+                      }`}
+                    >
+                      <span>
+                        {isConfirmedReserved
+                          ? `Room space reserved for ${nextSemDraft.nextSemName}`
+                          : hasPendingResFee || resident.ren?.st === 'Reservation fee pending verification'
+                            ? 'Room reservation fee submitted — awaiting administrator verification'
+                            : isHolidayMode
+                              ? `Holiday break · Reserve your room within ${holidayGrace.graceDays} days`
+                              : `Semester ends ${state.cfg.end} · Reserve your space for ${nextSemDraft.nextSemName}`}
+                      </span>
+                      {holidayGrace.active && !isConfirmedReserved && (
+                        <StatusLabel tone={holidayGrace.isExpired ? 'red' : 'amber'}>
+                          {holidayGrace.isExpired
+                            ? `${holidayGrace.graceDays}-day grace expired`
+                            : `${holidayGrace.daysRemaining}d left (by ${holidayGrace.deadlineDate})`}
+                        </StatusLabel>
+                      )}
                     </div>
-                    <div className="text-xs text-[#7D5E23]/90 dark:text-[#F4C46B]/90 mt-0.5">
-                      {resident.ren?.st
-                        ? `Current status: ${resident.ren.st}`
-                        : 'Let the administrator know if you are renewing or leaving.'}
+                    <div
+                      className={`text-xs leading-relaxed ${
+                        holidayGrace.isExpired && !isReservedAny
+                          ? 'text-[#A23B36]/90 dark:text-[#F49B96]/90'
+                          : isConfirmedReserved
+                            ? 'text-[#1D5A40]/90 dark:text-[#7AD3A8]/90'
+                            : 'text-[#7D5E23]/90 dark:text-[#F4C46B]/90'
+                      }`}
+                    >
+                      {isConfirmedReserved ? (
+                        <>
+                          Your room{room ? ` (${room.name})` : ''} is confirmed for {nextSemDraft.nextSemName}.
+                          {resident.reservationFeePaidAt
+                            ? ` Non-refundable reservation fee (${fmtMoney(resident.reservationFeeAmount || reservationFeeRequired, cur)}) recorded on ${resident.reservationFeePaidAt}.`
+                            : ''}
+                        </>
+                      ) : hasPendingResFee || resident.ren?.st === 'Reservation fee pending verification' ? (
+                        <>
+                          Your non-refundable reservation fee proof is in the administrator review queue. Once approved, your room stays held for {nextSemDraft.nextSemName}.
+                        </>
+                      ) : holidayGrace.active ? (
+                        <>
+                          {holidayGrace.isExpired
+                            ? `The ${holidayGrace.graceDays}-day grace window after Holiday Mode activation ended on ${holidayGrace.deadlineDate}. Unreserved rooms may now be allocated to another student.`
+                            : `Residents have ${holidayGrace.graceDays} days after Holiday Mode activation (until ${holidayGrace.deadlineDate}) to reserve their room before it may be given to someone else.`}{' '}
+                          {reservationFeeRequired > 0 ? (
+                            <strong>
+                              Reservation fee: {fmtMoney(reservationFeeRequired, cur)} (non-refundable &amp; separate from semester rent).
+                            </strong>
+                          ) : (
+                            'No reservation fee required for this term.'
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          {resident.ren?.st ? `Current status: ${resident.ren.st}. ` : ''}
+                          {reservationFeeRequired > 0
+                            ? `Reserving your room requires a non-refundable reservation fee of ${fmtMoney(reservationFeeRequired, cur)} (separate from semester rent).`
+                            : 'Let administration know if you are reserving your room for next semester or checking out.'}
+                        </>
+                      )}
                     </div>
                   </div>
-                  <div className="flex gap-2">
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      disabled={savingAction}
-                      onClick={async () => {
-                        setSavingAction(true);
-                        try {
-                          const outcome = await runSyncedMutation((d) => {
-                            const target = d.students.find((x) => x.id === resident.id);
-                            if (target) target.ren = { st: 'Renewal requested', at: today() };
-                          });
-                          if (outcome.localOk) {
-                            notify(
-                              outcome.cloudStatus === 'synced'
-                                ? 'Renewal request sent and synced to administrator.'
-                                : outcome.message,
-                              outcome.cloudStatus === 'synced' ? 'success' : 'info'
-                            );
-                          }
-                        } finally {
-                          setSavingAction(false);
-                        }
-                      }}
-                    >
-                      I am staying
-                    </Button>
+                  <div className="flex flex-wrap gap-2 shrink-0">
+                    {!isConfirmedReserved &&
+                      !hasPendingResFee &&
+                      resident.ren?.st !== 'Reservation fee pending verification' && (
+                        reservationFeeRequired > 0 ? (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            disabled={savingAction}
+                            onClick={() => openSubmitPay('reservation')}
+                          >
+                            Pay reservation fee ({fmtMoney(reservationFeeRequired, cur)})
+                          </Button>
+                        ) : (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            disabled={savingAction}
+                            onClick={async () => {
+                              setSavingAction(true);
+                              try {
+                                const outcome = await runSyncedMutation((d) => {
+                                  const target = d.students.find((x) => x.id === resident.id);
+                                  if (target) {
+                                    target.ren = { st: 'Space reservation requested', at: today() };
+                                    target.leaving = false;
+                                  }
+                                });
+                                if (outcome.localOk) {
+                                  notify(
+                                    outcome.cloudStatus === 'synced'
+                                      ? 'Space reservation request sent to administrator.'
+                                      : outcome.message,
+                                    outcome.cloudStatus === 'synced' ? 'success' : 'info'
+                                  );
+                                }
+                              } finally {
+                                setSavingAction(false);
+                              }
+                            }}
+                          >
+                            Reserve next semester
+                          </Button>
+                        )
+                      )}
                     <Button
                       variant="secondary"
                       size="sm"
-                      onClick={() => setTab('more')}
+                      onClick={() => {
+                        setInventoryAutoOpen('check_out');
+                        setTab('inventory');
+                      }}
                     >
-                      I am leaving
+                      Request room checkout
                     </Button>
                   </div>
                 </div>
               )}
 
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                <StatCard
-                  label="Agreed rental"
-                  value={fmtMoney(fin.agreedRental, cur)}
-                  meta={resident.plan === 'strict' ? 'Per month' : state.cfg.sem}
-                />
-                <StatCard
-                  label="Approved paid"
-                  value={fmtMoney(fin.totalReceived, cur)}
-                  meta="Verified receipts"
-                  tone="green"
-                />
-                <StatCard
-                  label={fin.creditBalance > 0 ? 'Advance credit' : 'Rental balance'}
-                  value={fmtMoney(
-                    fin.creditBalance > 0 ? fin.creditBalance : fin.outstandingBalance,
-                    cur
-                  )}
-                  tone={
-                    fin.creditBalance > 0
-                      ? 'green'
-                      : fin.isDefaulter
-                        ? 'red'
-                        : 'default'
-                  }
-                />
-                <StatCard
-                  label="Damages owed"
-                  value={fmtMoney(fin.damageOutstanding, cur)}
-                  meta="Separate from rentals"
-                  tone={fin.damageOutstanding > 0 ? 'amber' : 'default'}
-                  onClick={() => setTab('damages')}
-                />
-              </div>
-
-              <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-5 space-y-3">
+              <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-2xl p-4 sm:p-5 space-y-3">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-semibold text-[var(--ui-heading)]">
-                      {room ? room.name : 'Room not yet assigned'}
+                      {room ? room.name : 'Room not yet assigned'} · {PLAN_LABELS[resident.plan]}
                     </h3>
-                    <p className="text-xs text-[var(--ui-muted)]">{PLAN_LABELS[resident.plan]}</p>
+                    <p className="text-xs text-[var(--ui-muted)] tabular-nums mt-0.5">
+                      Agreed rental: {fmtMoney(fin.agreedRental, cur)} (
+                      {resident.plan === 'strict' ? 'per month' : state.cfg.sem})
+                    </p>
+                    {(resident.carryCredit || 0) > 0 && (
+                      <p className="text-[11px] text-[#226B4C] dark:text-[#7AD3A8] font-medium tabular-nums mt-0.5">
+                        Prior semester credit carried forward: {fmtMoney(resident.carryCredit || 0, cur)}
+                      </p>
+                    )}
+                    {lateStatus && (
+                      <p className="text-[11px] text-[var(--ui-muted)] mt-0.5">
+                        Timeframe: {lateStatus.timeframeSummary}
+                      </p>
+                    )}
                   </div>
                   <StatusLabel
                     tone={
-                      fin.isDefaulter
+                      fin.isDefaulter || (lateStatus && lateStatus.missedItems.length > 0)
                         ? 'red'
                         : fin.outstandingBalance <= 0.5
                           ? 'green'
                           : 'amber'
                     }
                   >
-                    {fin.status}
+                    {lateStatus && lateStatus.missedItems.length > 0
+                      ? `Late (${lateStatus.missedItems.length})`
+                      : fin.status}
                   </StatusLabel>
                 </div>
-                {resident.plan === 'strict' && (
-                  <p className="text-xs text-[var(--ui-muted)]">
-                    Opening month is charged in full once allocated, and every month started is billed in full with at least one month&apos;s notice required before departure.
-                  </p>
-                )}
                 {nextDue && (
-                  <div className="rounded-lg bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)] p-3 text-xs flex flex-wrap justify-between gap-2">
+                  <div className="rounded-xl bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)] p-3 text-xs flex flex-wrap justify-between gap-2">
                     <span>
-                      Next payment due: <b>{nextDue.label}</b> on{' '}
+                      Next due: <b>{nextDue.label}</b> on{' '}
                       <b className="tabular-nums">{nextDue.date}</b>
+                      <span className="text-[var(--ui-muted)]">
+                        {' '}· grace ends <span className="tabular-nums">{nextDue.graceEndDate}</span>
+                      </span>
                     </span>
                     <span className="font-mono font-bold text-[var(--ui-heading)]">
                       {fmtMoney(nextDue.amount, cur)}
@@ -963,6 +1701,165 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                   </Button>
                 </div>
               </div>
+
+              {/* Recent Receipts Section Header with View all */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <h3 className="font-display font-bold text-base text-[var(--ui-heading)]">
+                    Recent receipts
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setTab('receipts')}
+                    className="text-xs font-semibold text-[var(--ui-accent)] underline underline-offset-4 cursor-pointer"
+                  >
+                    View all
+                  </button>
+                </div>
+                {myPayments.filter((p) => !p.rev).length === 0 ? (
+                  <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-2xl p-4 text-xs text-[var(--ui-muted)] text-center">
+                    Official receipts appear here once payments are approved.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {myPayments
+                      .filter((p) => !p.rev)
+                      .slice(0, 3)
+                      .map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => setReceiptPayment(p)}
+                          className="w-full bg-[var(--ui-surface)] border border-[var(--ui-border)] hover:border-[var(--ui-accent)] rounded-2xl px-4 py-3 flex items-center justify-between gap-3 text-left transition-all cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-[var(--ui-heading)] truncate">
+                              {p.rc} · {p.periodLabel}
+                            </div>
+                            <div className="text-xs text-[var(--ui-muted)] truncate mt-0.5">
+                              {p.date} · {p.method}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="font-mono font-bold text-sm text-[#226B4C] dark:text-[#7AD3A8] tabular-nums">
+                              {fmtMoney(p.amt, cur)}
+                            </span>
+                            <ChevronRight className="w-4 h-4 text-[var(--ui-muted)]" />
+                          </div>
+                        </button>
+                      ))}
+                  </div>
+                )}
+              </div>
+
+              {/* End-of-Year Awards Voting & Yearly Service Review Hub (narrated, opens strictly when activated by Administrator) */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-5 flex flex-col justify-between gap-3">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--ui-heading)]">
+                        <Trophy className="w-4 h-4 text-amber-500" />
+                        End-of-Year Awards Voting
+                      </span>
+                      <StatusLabel
+                        tone={
+                          state.cfg.awardsEnabled
+                            ? 'green'
+                            : (state.awardWinners?.length || 0) > 0
+                              ? 'amber'
+                              : 'neutral'
+                        }
+                      >
+                        {state.cfg.awardsEnabled
+                          ? 'Open now'
+                          : (state.awardWinners?.length || 0) > 0
+                            ? 'Winners Published'
+                            : 'Closed'}
+                      </StatusLabel>
+                    </div>
+                    <p className="text-xs text-[var(--ui-muted)] leading-relaxed">
+                      When opened by the administrator in Second Semester, registered residents vote across hostel award categories (e.g. Best Dressed, Best Personality) to honour fellow residents who have stayed 2+ semesters.
+                    </p>
+                  </div>
+                  <div className="pt-1 flex items-center justify-between gap-2">
+                    <Button
+                      variant={
+                        state.cfg.awardsEnabled
+                          ? 'primary'
+                          : (state.awardWinners?.length || 0) > 0
+                            ? 'gold'
+                            : 'secondary'
+                      }
+                      size="sm"
+                      disabled={
+                        !state.cfg.awardsEnabled &&
+                        (state.awardWinners?.length || 0) === 0
+                      }
+                      onClick={() => {
+                        setAwardsSubTab('awards');
+                        setTab('awards');
+                      }}
+                    >
+                      {state.cfg.awardsEnabled ? (
+                        <>
+                          <Trophy className="w-3.5 h-3.5" />
+                          Open Awards Ballot
+                        </>
+                      ) : (state.awardWinners?.length || 0) > 0 ? (
+                        <>
+                          <Trophy className="w-3.5 h-3.5" />
+                          View Winners &amp; Congratulations
+                        </>
+                      ) : (
+                        <>
+                          <Lock className="w-3.5 h-3.5" />
+                          Awaiting Admin Activation
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-5 flex flex-col justify-between gap-3">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--ui-heading)]">
+                        <MessageSquareQuote className="w-4 h-4 text-indigo-500" />
+                        Yearly Hostel Service Review
+                      </span>
+                      <StatusLabel tone={state.cfg.serviceReviewsEnabled ? 'teal' : 'neutral'}>
+                        {state.cfg.serviceReviewsEnabled ? 'Open now' : 'Closed'}
+                      </StatusLabel>
+                    </div>
+                    <p className="text-xs text-[var(--ui-muted)] leading-relaxed">
+                      When activated by the administrator, rate hostel services (WiFi, cleanliness, security, utilities, study spaces &amp; support) and share ideas to make {state.cfg.shortName || 'TNCTY'} a worthwhile home away from home.
+                    </p>
+                  </div>
+                  <div className="pt-1 flex items-center justify-between gap-2">
+                    <Button
+                      variant={state.cfg.serviceReviewsEnabled ? 'primary' : 'secondary'}
+                      size="sm"
+                      disabled={!state.cfg.serviceReviewsEnabled}
+                      onClick={() => {
+                        setAwardsSubTab('review');
+                        setTab('awards');
+                      }}
+                    >
+                      {!state.cfg.serviceReviewsEnabled ? (
+                        <>
+                          <Lock className="w-3.5 h-3.5" />
+                          Awaiting Admin Activation
+                        </>
+                      ) : (
+                        <>
+                          <MessageSquareQuote className="w-3.5 h-3.5" />
+                          Write Yearly Review
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                </div>
+              </div>
             </div>
           )}
 
@@ -976,12 +1873,195 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                 <Button variant="secondary" size="sm" onClick={() => openSubmitPay('advance')}>
                   Submit advance rental
                 </Button>
+                {reservationFeeRequired > 0 && !isConfirmedReserved && !hasPendingResFee && (
+                  <Button variant="secondary" size="sm" onClick={() => openSubmitPay('reservation')}>
+                    Pay reservation fee ({fmtMoney(reservationFeeRequired, cur)})
+                  </Button>
+                )}
                 {fin.damageOutstanding > 0 && (
                   <Button variant="gold" size="sm" onClick={() => openSubmitPay('damage')}>
                     Pay damage charge
                   </Button>
                 )}
               </div>
+
+              {(isHolidayMode || semEndingSoon) && reservationFeeRequired > 0 && (
+                <div className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="space-y-0.5 min-w-0 flex-1">
+                    <div className="font-semibold text-[var(--ui-heading)]">
+                      Room reservation fee ({nextSemDraft.nextSemName}): {fmtMoney(reservationFeeRequired, cur)}
+                    </div>
+                    <p className="text-[var(--ui-muted)]">
+                      Non-refundable fee (separate from semester rental fees).{' '}
+                      {holidayGrace.active && !isConfirmedReserved && (
+                        <span>
+                          {holidayGrace.isExpired
+                            ? `Holiday ${holidayGrace.graceDays}-day grace expired (${holidayGrace.deadlineDate}).`
+                            : `${holidayGrace.daysRemaining} day(s) remaining in the ${holidayGrace.graceDays}-day holiday grace window (deadline ${holidayGrace.deadlineDate}).`}
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                  {isConfirmedReserved ? (
+                    <StatusLabel tone="green">Space reserved</StatusLabel>
+                  ) : hasPendingResFee ? (
+                    <StatusLabel tone="amber">Fee pending verification</StatusLabel>
+                  ) : (
+                    <Button variant="primary" size="sm" onClick={() => openSubmitPay('reservation')}>
+                      Pay reservation fee
+                    </Button>
+                  )}
+                </div>
+              )}
+
+              {state.cfg.rentalAdjustmentNotice?.trim() && (
+                <div className="rounded-xl border border-[#E6D5AE] dark:border-[#6E5322] bg-[#FCF7EC] dark:bg-[#3A2B12] p-4 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold uppercase tracking-wide text-[#7D5E23] dark:text-[#F4C46B]">
+                      Rental adjustment notice · {state.cfg.sem}
+                    </span>
+                    {state.cfg.rateEffectiveDate && (
+                      <span className="text-[11px] text-[#7D5E23]/85 dark:text-[#F4C46B]/80 tabular-nums">
+                        Effective {state.cfg.rateEffectiveDate}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs sm:text-sm text-[#614717] dark:text-[#F9E3B4] leading-relaxed">
+                    {state.cfg.rentalAdjustmentNotice.trim()}
+                  </p>
+                  <div className="text-[11px] text-[#7D5E23]/90 dark:text-[#F4C46B]/85 pt-0.5 tabular-nums">
+                    Current standard rates: Single {fmtMoney(state.cfg.rS, cur)} · Shared {fmtMoney(state.cfg.rD, cur)} · Strictly monthly {fmtMoney(state.cfg.rM, cur)}
+                  </div>
+                </div>
+              )}
+
+              {lateStatus && (
+                <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ui-muted)]">
+                        Your payment schedule & timeframes
+                      </h3>
+                      <p className="text-xs text-[var(--ui-muted)] mt-0.5">
+                        {PLAN_LABELS[resident.plan]} · {lateStatus.timeframeSummary}
+                      </p>
+                    </div>
+                    {lateStatus.missedItems.length > 0 && (
+                      <StatusLabel tone="red">
+                        {lateStatus.missedItems.length} missed · {fmtMoney(lateStatus.totalLateAmount, cur)} late
+                      </StatusLabel>
+                    )}
+                  </div>
+                  {/* Mobile stacked cards for payment schedule */}
+                  <div className="md:hidden space-y-2.5">
+                    {lateStatus.items.length === 0 ? (
+                      <div className="rounded-xl border border-[var(--ui-border)] p-4 text-center text-xs text-[var(--ui-muted)]">
+                        No scheduled rental payments.
+                      </div>
+                    ) : (
+                      lateStatus.items.map((item) => (
+                        <div
+                          key={`${item.period}-${item.date}-m`}
+                          className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-subtle)] p-3.5 flex items-start justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-[var(--ui-heading)]">
+                              {item.label}
+                            </div>
+                            <div className="text-xs text-[var(--ui-muted)] tabular-nums mt-0.5">
+                              Due {item.date} · Grace {item.graceEndDate}
+                            </div>
+                            <div className="font-mono font-bold text-sm text-[var(--ui-heading)] tabular-nums mt-1.5">
+                              {fmtMoney(item.amount, cur)}
+                              {!item.covered && item.partial && (
+                                <span className="ml-2 text-xs font-normal text-[var(--ui-muted)]">
+                                  Rem: {fmtMoney(item.amountRemaining, cur)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <StatusLabel
+                            tone={
+                              item.status === 'Paid'
+                                ? 'green'
+                                : item.status === 'Late'
+                                  ? 'red'
+                                  : item.status === 'Grace period' || item.status === 'Due soon' || item.status === 'Part paid'
+                                    ? 'amber'
+                                    : 'neutral'
+                            }
+                          >
+                            {item.status === 'Late'
+                              ? `Late (${item.daysPastGrace}d)`
+                              : item.status}
+                          </StatusLabel>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  {/* Desktop table for payment schedule */}
+                  <div className="hidden md:block overflow-x-auto rounded-xl border border-[var(--ui-border)]">
+                    <table className="w-full text-xs">
+                      <thead className="bg-[var(--ui-surface-subtle)] text-[var(--ui-muted)]">
+                        <tr>
+                          <th className="text-left px-3.5 py-2.5 font-medium">Period / Month</th>
+                          <th className="text-left px-3.5 py-2.5 font-medium">Due date</th>
+                          <th className="text-left px-3.5 py-2.5 font-medium">Grace ends</th>
+                          <th className="text-right px-3.5 py-2.5 font-medium">Amount</th>
+                          <th className="text-right px-3.5 py-2.5 font-medium">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--ui-border)]">
+                        {lateStatus.items.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="px-3 py-4 text-center text-[var(--ui-muted)]">
+                              No scheduled rental payments.
+                            </td>
+                          </tr>
+                        ) : (
+                          lateStatus.items.map((item) => (
+                            <tr key={`${item.period}-${item.date}`}>
+                              <td className="px-3.5 py-2.5 font-medium text-[var(--ui-heading)]">
+                                {item.label}
+                              </td>
+                              <td className="px-3.5 py-2.5 tabular-nums">{item.date}</td>
+                              <td className="px-3.5 py-2.5 tabular-nums text-[var(--ui-muted)]">
+                                {item.graceEndDate}
+                              </td>
+                              <td className="px-3.5 py-2.5 text-right font-mono tabular-nums">
+                                {fmtMoney(item.amount, cur)}
+                                {!item.covered && item.partial && (
+                                  <div className="text-[10px] text-[var(--ui-muted)]">
+                                    Rem: {fmtMoney(item.amountRemaining, cur)}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-3.5 py-2.5 text-right">
+                                <StatusLabel
+                                  tone={
+                                    item.status === 'Paid'
+                                      ? 'green'
+                                      : item.status === 'Late'
+                                        ? 'red'
+                                        : item.status === 'Grace period' || item.status === 'Due soon' || item.status === 'Part paid'
+                                          ? 'amber'
+                                          : 'neutral'
+                                  }
+                                >
+                                  {item.status === 'Late'
+                                    ? `Late (${item.daysPastGrace}d)`
+                                    : item.status}
+                                </StatusLabel>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
 
               {myPending.length > 0 && (
                 <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-4 space-y-2">
@@ -1040,7 +2120,9 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                             ? 'Damage payment'
                             : p.type === 'advance'
                               ? 'Advance rental'
-                              : 'Rental payment'}{' '}
+                              : p.type === 'reservation'
+                                ? 'Reservation fee (non-refundable)'
+                                : 'Rental payment'}{' '}
                           · {p.periodLabel}
                         </div>
                       </div>
@@ -1163,8 +2245,13 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                 <div className="flex items-center gap-3.5">
                   <ProfileAvatar photo={resident.photo} name={resident.name} size="lg" />
                   <div>
-                    <div className="font-display font-bold text-base text-[var(--ui-heading)]">
-                      {resident.name}
+                    <div className="font-display font-bold text-base text-[var(--ui-heading)] flex flex-wrap items-center gap-2">
+                      <span>{resident.name}</span>
+                      {isYearPlusResident && (
+                        <StatusLabel tone="green">
+                          1 Year+ Resident ({stayDetails.semestersStayed} sems)
+                        </StatusLabel>
+                      )}
                     </div>
                     <div className="text-xs text-[var(--ui-muted)] font-mono">
                       {resident.un} · {room ? room.name : 'Room pending'}
@@ -1283,6 +2370,8 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
               resident={resident}
               runSyncedMutation={runSyncedMutation}
               notify={notify}
+              autoOpenType={inventoryAutoOpen}
+              onAutoOpenHandled={() => setInventoryAutoOpen(null)}
             />
           )}
 
@@ -1295,6 +2384,17 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
               ownerEmail={cloudEmail || resident.email}
               runSyncedMutation={runSyncedMutation}
               notify={notify}
+            />
+          )}
+
+          {/* END OF YEAR AWARDS & SERVICE REVIEW */}
+          {tab === 'awards' && (
+            <ResidentAwardsPortalView
+              state={state}
+              resident={resident}
+              runSyncedMutation={runSyncedMutation}
+              notify={notify}
+              initialTab={awardsSubTab}
             />
           )}
 
@@ -1368,7 +2468,9 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                   });
                   if (outcome.localOk) {
                     if (outcome.cloudStatus === 'synced') {
-                      clearPendingResidentLocalEdit(resident.id);
+                      if (!sampleMode) {
+                        clearPendingResidentLocalEdit(resident.id);
+                      }
                       notify('Profile photo & theme saved to cloud.', 'success');
                     } else {
                       notify(outcome.message, 'info');
@@ -1409,7 +2511,19 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                 </Button>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 lg:hidden">
+              <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-[var(--ui-heading)]">
+                    Install TENACITY Hostel app
+                  </h3>
+                  <p className="text-xs text-[var(--ui-muted)]">
+                    Save this portal to your home screen or desktop for offline access.
+                  </p>
+                </div>
+                <PWAInstallButton variant="light" />
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 lg:hidden">
                 <Button
                   variant="secondary"
                   size="sm"
@@ -1425,6 +2539,14 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                 >
                   <CalendarDays className="w-3.5 h-3.5" />
                   My Planner
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setTab('awards')}
+                >
+                  <Trophy className="w-3.5 h-3.5" />
+                  Awards &amp; Review
                 </Button>
                 <Button
                   variant="secondary"
@@ -1592,34 +2714,58 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                   {state.cfg.terms}
                 </p>
               </div>
+
+              <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-[var(--ui-heading)]">
+                    Sign out
+                  </h3>
+                  <p className="text-xs text-[var(--ui-muted)]">
+                    Log out of your resident portal on this device.
+                  </p>
+                </div>
+                <Button variant="danger" size="sm" onClick={onSignOut}>
+                  <LogOut className="w-3.5 h-3.5" />
+                  Sign out
+                </Button>
+              </div>
             </div>
           )}
         </main>
       </div>
 
-      {/* Mobile Bottom Nav */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[var(--ui-surface)] border-t border-[var(--ui-border)] grid grid-cols-5 h-16 px-1 no-print">
+      {/* Mobile Bottom Nav (pill-highlighted active icon dock matching reference) */}
+      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[var(--ui-surface)]/95 backdrop-blur-md border-t border-[var(--ui-border)] shadow-[0_-6px_24px_-16px_rgba(16,63,61,0.3)] grid grid-cols-5 h-[68px] px-2 pb-[env(safe-area-inset-bottom)] no-print">
         {(
           [
-            ['home', 'Home', <Home key="h" className="w-5 h-5" />],
-            ['payments', 'Rentals', <Wallet key="w" className="w-5 h-5" />],
-            ['receipts', 'Receipts', <ReceiptText key="r" className="w-5 h-5" />],
-            ['customize', 'Theme', <Palette key="c" className="w-5 h-5" />],
-            ['more', 'More', <MoreHorizontal key="m" className="w-5 h-5" />],
+            ['home', 'Home', <Home key="h" className="w-[18px] h-[18px]" />],
+            ['payments', 'Rentals', <Wallet key="w" className="w-[18px] h-[18px]" />],
+            ['receipts', 'Receipts', <ReceiptText key="r" className="w-[18px] h-[18px]" />],
+            ['inventory', 'Checkout', <DoorOpen key="i" className="w-[18px] h-[18px]" />],
+            ['more', 'More', <MoreHorizontal key="m" className="w-[18px] h-[18px]" />],
           ] as const
-        ).map(([id, label, icon]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setTab(id)}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer ${
-              tab === id ? 'text-[var(--ui-accent)]' : 'text-[var(--ui-muted)]'
-            }`}
-          >
-            {icon}
-            <span>{label}</span>
-          </button>
-        ))}
+        ).map(([id, label, icon]) => {
+          const isActive = tab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+                isActive ? 'text-[var(--ui-accent)]' : 'text-[var(--ui-muted)]'
+              }`}
+            >
+              <span
+                className={`px-3.5 py-1 rounded-full transition-colors ${
+                  isActive ? 'bg-[var(--ui-accent-soft)]' : 'bg-transparent'
+                }`}
+              >
+                {icon}
+              </span>
+              <span className="leading-none">{label}</span>
+            </button>
+          );
+        })}
       </nav>
 
       {/* Damage Warning Popup (preserved from Claude prototype!) */}
@@ -1668,12 +2814,24 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
             ? 'Pay damage charge'
             : payModal === 'advance'
               ? 'Submit advance rental payment'
-              : 'Submit rental payment proof'
+              : payModal === 'reservation'
+                ? 'Pay room reservation fee'
+                : 'Submit rental payment proof'
         }
-        subtitle="Remains pending until verified by the administrator."
+        subtitle={
+          payModal === 'reservation'
+            ? 'Non-refundable room reservation fee — tracked separately from rental fees.'
+            : 'Remains pending until verified by the administrator.'
+        }
         maxWidth="max-w-md"
       >
         <form onSubmit={handleSubmitPayment} className="space-y-3.5">
+          {payModal === 'reservation' && (
+            <div className="rounded-lg border border-[#E6D5AE] dark:border-[#6E5322] bg-[#FCF7EC] dark:bg-[#3A2B12] p-3 text-xs text-[#7D5E23] dark:text-[#F4C46B] leading-relaxed">
+              <strong>Non-refundable reservation fee:</strong> Secures your room for{' '}
+              {nextSemDraft.nextSemName}. This fee is <strong>not</strong> deducted from your semester rental fees and cannot be refunded if you cancel.
+            </div>
+          )}
           {state.cfg.paymentInstructions && (
             <div className="rounded-lg border border-[#E6D5AE] dark:border-[#6E5322] bg-[#FCF7EC] dark:bg-[#3A2B12] p-3 text-xs text-[#7D5E23] dark:text-[#F4C46B] leading-relaxed">
               {state.cfg.paymentInstructions}
@@ -1739,7 +2897,15 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
               </div>
             </Field>
           ) : (
-            <Field label="Rental period covered">
+            <Field
+              label={
+                payModal === 'reservation'
+                  ? 'Reservation semester'
+                  : payModal === 'damage'
+                    ? 'Charge description'
+                    : 'Rental period covered'
+              }
+            >
               <input
                 value={payPeriod}
                 onChange={(e) => setPayPeriod(e.target.value)}

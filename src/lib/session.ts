@@ -1,6 +1,7 @@
 import { today } from './constants';
 import type {
   AuthSession,
+  BannerSlide,
   HostelConfig,
   HostelState,
   PersistedSession,
@@ -9,6 +10,7 @@ import type {
 export const SESSION_STORAGE_KEY = 'tncty_session_v1';
 export const PENDING_RESIDENT_SYNC_KEY = 'tncty_pending_resident_sync_v1';
 export const PENDING_ADMIN_CFG_KEY = 'tncty_pending_admin_cfg_v1';
+export const PENDING_ADMIN_SLIDES_KEY = 'tncty_pending_admin_slides_v1';
 
 const ACTIVITY_TOUCH_INTERVAL_MS = 15_000;
 let lastTouchWriteMs = 0;
@@ -283,6 +285,33 @@ export function recordPendingAdminLocalConfigEdit(
 export function clearPendingAdminLocalConfigEdit(): void {
   try {
     localStorage.removeItem(PENDING_ADMIN_CFG_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadPendingAdminLocalSlides(): BannerSlide[] | null {
+  try {
+    const raw = localStorage.getItem(PENDING_ADMIN_SLIDES_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as BannerSlide[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function recordPendingAdminLocalSlidesEdit(slides: BannerSlide[]): void {
+  try {
+    localStorage.setItem(PENDING_ADMIN_SLIDES_KEY, JSON.stringify(slides || []));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearPendingAdminLocalSlidesEdit(): void {
+  try {
+    localStorage.removeItem(PENDING_ADMIN_SLIDES_KEY);
   } catch {
     // Ignore storage errors
   }

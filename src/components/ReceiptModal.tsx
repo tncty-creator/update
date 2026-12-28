@@ -33,14 +33,18 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       ? 'Damage Charge Payment'
       : payment.type === 'advance'
         ? 'Advance Rental Payment'
-        : payment.type === 'refund'
-          ? 'Rental Refund Issued'
-          : 'Accommodation Rental Payment';
+        : payment.type === 'reservation'
+          ? 'Non-Refundable Room Reservation Fee'
+          : payment.type === 'refund'
+            ? 'Rental Refund Issued'
+            : 'Accommodation Rental Payment';
 
   const shareText = `Hello ${resident.name}, ${state.cfg.name} confirms we received your ${purposeLabel.toLowerCase()} of ${fmtMoney(payment.amt, cur)} on ${payment.date} for ${payment.periodLabel}. Receipt no: ${payment.rc}. ${
     payment.type === 'damage'
       ? `Remaining damage balance: ${fmtMoney(fin.damageOutstanding, cur)}.`
-      : `Remaining rental balance: ${fmtMoney(fin.outstandingBalance, cur)}.`
+      : payment.type === 'reservation'
+        ? `Non-refundable booking fee recorded separately. Remaining rental balance: ${fmtMoney(fin.outstandingBalance, cur)}.`
+        : `Remaining rental balance: ${fmtMoney(fin.outstandingBalance, cur)}.`
   } ${state.cfg.slogan}.`;
 
   return (
@@ -160,6 +164,21 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               </div>
               <div className="text-right">
                 <div className="text-[#5D6F6C]">Rental balance (separate)</div>
+                <div className="font-bold font-mono tabular-nums text-[#103F3D] mt-0.5">
+                  {fmtMoney(fin.outstandingBalance, cur)}
+                </div>
+              </div>
+            </>
+          ) : payment.type === 'reservation' ? (
+            <>
+              <div>
+                <div className="text-[#5D6F6C]">Reservation fee status</div>
+                <div className="font-bold text-[#103F3D] mt-0.5">
+                  Non-refundable · Separate from rent
+                </div>
+              </div>
+              <div className="text-right">
+                <div className="text-[#5D6F6C]">Rental balance (unaffected)</div>
                 <div className="font-bold font-mono tabular-nums text-[#103F3D] mt-0.5">
                   {fmtMoney(fin.outstandingBalance, cur)}
                 </div>

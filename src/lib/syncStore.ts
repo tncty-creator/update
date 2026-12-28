@@ -36,7 +36,9 @@ export function docBaselineKey(path: string, docId: string): string {
 
 export function stripUndefined<T>(value: T): T {
   if (Array.isArray(value)) {
-    return value.map((item) => stripUndefined(item)) as unknown as T;
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefined(item)) as unknown as T;
   }
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
@@ -236,6 +238,11 @@ const RESIDENT_SELF_ALLOWED_KEYS = [
   'idStatus',
   'photo',
   'theme',
+  'academicYear',
+  'stg',
+  'academicYearUpdatedAt',
+  'yearConfirmationPending',
+  'yearConfirmationStatus',
 ] as const;
 
 /**

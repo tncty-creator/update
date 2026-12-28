@@ -1,4 +1,4 @@
-import type { AccountCode, AccountDef, PaymentMethod, RentalPlan } from '../types';
+import type { AccountCode, AccountDef, AwardCategory, PaymentMethod, RentalPlan } from '../types';
 
 export const LOGO_SRC = '/assets/aistudio/file_000000002bcc8211bcc061595433848f_c7643a65.png';
 
@@ -66,6 +66,13 @@ export const CHART_OF_ACCOUNTS: Record<AccountCode, AccountDef> = {
     type: 'Revenue',
     normalBalance: 'credit',
     description: 'Holiday accommodation and supplementary exam short-stay rentals.',
+  },
+  '4300': {
+    code: '4300',
+    name: 'Room Reservation Fees (Non-Refundable)',
+    type: 'Revenue',
+    normalBalance: 'credit',
+    description: 'Non-refundable room reservation fees, tracked separately from rental fees.',
   },
   '5000': {
     code: '5000',
@@ -279,3 +286,70 @@ export const initials = (name: string): string =>
     .join('')
     .slice(0, 2)
     .toUpperCase();
+
+export const DEFAULT_AWARD_CATEGORIES: AwardCategory[] = [
+  {
+    id: 'best_dressed',
+    title: 'Best Dressed Resident',
+    description: 'Always looking sharp, fashionable, and well-groomed across the hostel and campus.',
+    icon: '👔',
+    active: true,
+    order: 1,
+  },
+  {
+    id: 'best_personality',
+    title: 'Best Personality (Mr/Ms Congeniality)',
+    description: 'Warmest smile, most approachable, respectful, and brings positive energy to everyone.',
+    icon: '✨',
+    active: true,
+    order: 2,
+  },
+  {
+    id: 'academic_titan',
+    title: 'Academic Titan & Night Owl',
+    description: 'Most disciplined scholar, always studying with dedication and inspiring academic focus.',
+    icon: '📚',
+    active: true,
+    order: 3,
+  },
+  {
+    id: 'neatest_space',
+    title: 'Neatest & Cleanest Living Space',
+    description: 'Maintains an immaculate, fresh, and orderly living room and personal space.',
+    icon: '🧹',
+    active: true,
+    order: 4,
+  },
+  {
+    id: 'hostel_hero',
+    title: 'Good Samaritan & Hostel Hero',
+    description: 'Always first to lend a helping hand, share resources, or support fellow residents.',
+    icon: '🤝',
+    active: true,
+    order: 5,
+  },
+  {
+    id: 'resident_comedian',
+    title: 'Resident Comedian & Morale Booster',
+    description: 'Brings laughter, humor, and joy to the corridors and everyday hostel life.',
+    icon: '🎭',
+    active: true,
+    order: 6,
+  },
+  {
+    id: 'sports_fitness',
+    title: 'Fitness & Sports Champion',
+    description: 'Dedicated to staying fit, energizing workouts, and active campus sports.',
+    icon: '🏃',
+    active: true,
+    order: 7,
+  },
+  {
+    id: 'early_bird',
+    title: 'The Early Bird',
+    description: 'Productive before sunrise, setting the pace for discipline and daily purpose.',
+    icon: '⚡',
+    active: true,
+    order: 8,
+  },
+];

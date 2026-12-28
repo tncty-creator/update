@@ -14,7 +14,7 @@ export interface InterfaceThemePrefs {
 
 export type RentalPlan = 'full' | 'twice' | 'monthly' | 'strict' | 'special';
 
-export type PaymentPurpose = 'rent' | 'advance' | 'damage' | 'refund';
+export type PaymentPurpose = 'rent' | 'advance' | 'damage' | 'refund' | 'reservation';
 
 export type PaymentMethod = string;
 
@@ -27,6 +27,7 @@ export type AccountCode =
   | '4000' // Rental Income (Revenue)
   | '4100' // Damage Recovery Income (Revenue)
   | '4200' // Holiday & Short-Stay Income (Revenue)
+  | '4300' // Room Reservation Fees - Non-Refundable (Revenue)
   | '5000'; // Operating Expenses (Expense)
 
 export interface AccountDef {
@@ -65,6 +66,7 @@ export interface JournalEntry {
     | 'stay_deposit'
     | 'stay_deposit_refund'
     | 'stay_deposit_deduction'
+    | 'reservation_fee'
     | 'reversal'
     | 'adjustment';
   sourceId: string;
@@ -121,6 +123,47 @@ export interface HostelConfig {
   welcomeCampaignEnabled?: boolean;
   semesterWelcomeDays?: number;
   disabledGreetingIds?: string[];
+  cohortTagMode?: 'auto' | 'always' | 'off';
+  planTimeframes?: PaymentPlanTimeframesConfig;
+  awardsEnabled?: boolean;
+  awardsTitle?: string;
+  serviceReviewsEnabled?: boolean;
+  serviceReviewsTitle?: string;
+  semesterStatus?: 'active' | 'holiday';
+  holidayActivatedAt?: string;
+  reservationGraceDays?: number;
+  reservationFeeAmount?: number;
+  holidayNotice?: string;
+  rentalAdjustmentNotice?: string;
+  academicYearLabel?: string;
+  semesterNumberInYear?: 1 | 2;
+}
+
+export interface FullPlanTimeframe {
+  dueDaysAfterStart: number;
+  graceDays: number;
+}
+
+export interface TwicePlanTimeframe {
+  firstDueDaysAfterStart: number;
+  secondDueMonthsAfterStart: number;
+  graceDays: number;
+}
+
+export interface MonthlyPlanTimeframe {
+  /** 0 = anniversary day of semester start / allocation; 1..28 = fixed day of each month */
+  dueDayOfMonth: number;
+  graceDays: number;
+}
+
+export interface PaymentPlanTimeframesConfig {
+  full: FullPlanTimeframe;
+  twice: TwicePlanTimeframe;
+  monthly: MonthlyPlanTimeframe;
+  strict: MonthlyPlanTimeframe;
+  special: FullPlanTimeframe;
+  /** How many days between repeated late payment notifications while overdue */
+  repeatReminderDays: number;
 }
 
 export interface CohortNamesConfig {
@@ -193,6 +236,7 @@ export interface Resident {
   since: string; // Start / allocation date
   carry?: number; // Carried forward rental balance from previous semester
   carryDue?: string;
+  carryCredit?: number; // Carried forward overpayment / advance credit from previous semester
   notice?: string; // Departure notice date
   leave?: string; // Intended departure date
   leaving?: boolean;
@@ -218,6 +262,13 @@ export interface Resident {
   stg?: string;
   academicYear?: 1 | 2 | 3 | 4 | 5;
   academicYearUpdatedAt?: string;
+  yearConfirmationPending?: boolean;
+  yearRolloverFromYear?: 1 | 2 | 3 | 4;
+  yearRolloverToYear?: 2 | 3 | 4 | 5;
+  yearConfirmationStatus?: 'pending' | 'confirmed' | 'repeating';
+  reservationFeePaidSemId?: number;
+  reservationFeeAmount?: number;
+  reservationFeePaidAt?: string;
   reg?: string;
   // Identity
   idt?: string;
@@ -448,6 +499,8 @@ export interface SemesterArchive {
   start: string;
   end: string;
   closed: string;
+  academicYearLabel?: string;
+  semesterNumberInYear?: 1 | 2;
 }
 
 export interface AuditLogEntry {
@@ -498,6 +551,25 @@ export interface HostelState {
   hostelEvents?: HostelEvent[];
   plannerItems?: PlannerItem[];
   security?: AdminSecurityConfig;
+  awardCategories?: AwardCategory[];
+  awardNominees?: AwardNominee[];
+  awardVotes?: AwardVote[];
+  awardWinners?: AwardWinner[];
+  serviceReviews?: ServiceReview[];
+  slides?: BannerSlide[];
+}
+
+export interface BannerSlide {
+  id: string;
+  title?: string;
+  subtitle?: string;
+  badge?: string;
+  image: string; // Compressed JPEG/WebP data URL or https:// URL
+  ctaLabel?: string;
+  ctaTab?: string;
+  active: boolean;
+  order: number;
+  updatedAt: string;
 }
 
 export type GreetingPeriod = 'any' | 'morning' | 'afternoon' | 'evening';
@@ -623,6 +695,14 @@ export interface InventoryInspection {
   status: 'Submitted' | 'Under Review' | 'Resolved';
   items: InspectionItemRecord[];
   summaryNote?: string;
+  inspectionMode?: 'resident_checkin' | 'checkout_request' | 'staff_inspection';
+  checkoutIntent?: 'reserve_next_semester' | 'leaving_permanently';
+  checkoutDate?: string;
+  inspectedBy?: string;
+  inspectedAt?: string;
+  inspectionOutcome?: 'Cleared' | 'Cleared with notes' | 'Issues found' | 'Damage referred';
+  staffNote?: string;
+  reservationDecision?: 'reserved' | 'leaving' | 'pending';
 }
 
 export type HostelAssetStatus =
@@ -758,6 +838,7 @@ export type NotificationCategory =
   | 'Rent Reminder'
   | 'Planner'
   | 'Calendar'
+  | 'Awards'
   | 'Account'
   | 'System';
 
@@ -847,4 +928,91 @@ export interface PlannerItem {
   reminderEnabled: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface AwardCategory {
+  id: string;
+  title: string;
+  description: string;
+  icon?: string;
+  active: boolean;
+  order?: number;
+}
+
+export interface AwardNominee {
+  id: string; // resident ID
+  name: string;
+  preferredName?: string;
+  un: string;
+  roomName?: string;
+  photo?: string;
+  semestersStayed: number;
+  qualified: boolean;
+  active: boolean;
+  updatedAt: string;
+}
+
+export interface AwardWinner {
+  id: string;
+  categoryId: string;
+  categoryTitle: string;
+  categoryIcon?: string;
+  nomineeSid: string;
+  nomineeName: string;
+  nomineeRoom?: string;
+  nomineePhoto?: string;
+  voteCount: number;
+  votePercent: number;
+  totalCategoryVotes: number;
+  congratsMessage: string;
+  semesterLabel?: string;
+  publishedAt: string;
+  publishedBy: string;
+}
+
+export interface AwardVote {
+  id: string;
+  categoryId: string;
+  voterSid: string;
+  voterUid?: string;
+  voterEmail?: string;
+  voterName?: string;
+  nomineeSid: string;
+  nomineeName: string;
+  nomineeRoom?: string;
+  reason?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface ServiceReviewRatings {
+  wifi: number; // 1-5
+  cleanliness: number; // 1-5
+  security: number; // 1-5
+  powerWater: number; // 1-5
+  studyEnvironment: number; // 1-5
+  managementSupport: number; // 1-5
+  facilities: number; // 1-5
+  community: number; // 1-5
+}
+
+export interface ServiceReview {
+  id: string;
+  sid: string;
+  ownerUid?: string;
+  ownerEmail?: string;
+  residentName: string;
+  roomName?: string;
+  academicYear?: number;
+  semesterLabel?: string;
+  ratings: ServiceReviewRatings;
+  overallScore: number;
+  highlightText?: string;
+  improvementSuggestions: string;
+  wouldRecommend: 'Definitely' | 'Probably' | 'Not sure' | 'No';
+  isAnonymous: boolean;
+  adminStatus?: 'New' | 'Under Review' | 'Planned' | 'Implemented';
+  adminNotes?: string;
+  createdAt: string;
+  updatedAt?: string;
 }
