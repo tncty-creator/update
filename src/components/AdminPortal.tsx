@@ -36,6 +36,13 @@ import {
   DoorOpen,
   ChevronRight,
   CalendarClock,
+  Inbox,
+  Megaphone,
+  Globe,
+  ShieldCheck,
+  ShieldAlert,
+  AlertOctagon,
+  BellRing,
 } from 'lucide-react';
 import {
   PLAN_SHORT,
@@ -68,12 +75,14 @@ import type {
   Payment,
   PaymentPurpose,
   PendingPayment,
+  PortalMessage,
   Resident,
   Room,
   SyncOutcome,
 } from '../types';
 import { AccountsView } from './AccountsView';
 import { ReportsView } from './ReportsView';
+import { getPassOverstayInfo, sendHostOverstayNotification } from '../lib/visitorPass';
 import {
   CredentialsModal,
   DamageFormModal,
@@ -90,7 +99,15 @@ import { GreetingManagerView } from './GreetingsView';
 import { InventoryAssetsView } from './InventoryAssetsView';
 import { CalendarEventsView } from './CalendarEventsView';
 import { EndOfYearAwardsView } from './EndOfYearAwardsView';
-import { NotificationBellButton, NotificationsPanel } from './NotificationsCenter';
+import { NoticeboardView } from './NoticeboardView';
+import { AdminShowcaseManager } from './AdminShowcaseManager';
+import { AdminStaffManager } from './AdminStaffManager';
+import { ShowcaseView } from './ShowcaseView';
+import {
+  NotificationBellButton,
+  NotificationsPanel,
+  type SendPortalMessageInput,
+} from './NotificationsCenter';
 import {
   buildManualLateReminderNotification,
   deliverBrowserNotification,
@@ -100,6 +117,7 @@ import {
 } from '../lib/notifications';
 import { ReceiptModal } from './ReceiptModal';
 import { ResidentDetailModal } from './ResidentDetailModal';
+import { SponsorStatementModal } from './SponsorStatementModal';
 import { SettingsPanel } from './SettingsPanel';
 import { CloudStatusBadge, PWAInstallButton, type CloudSyncState } from './PWAControls';
 import { MobileHeaderMenu } from './MobileHeaderMenu';
@@ -124,6 +142,7 @@ import {
   type SampleScenario,
 } from '../lib/sampleResidentSandbox';
 import {
+  BackButton,
   BrandLogo,
   Button,
   ConfirmModal,
@@ -135,6 +154,7 @@ import {
   StatusLabel,
   inputCls,
 } from './ui';
+import { triggerConfetti } from '../lib/celebrate';
 
 type AdminTab =
   | 'overview'
@@ -147,6 +167,9 @@ type AdminTab =
   | 'reports'
   | 'calendar'
   | 'awards'
+  | 'noticeboard'
+  | 'showcase'
+  | 'staff'
   | 'notifications'
   | 'greetings'
   | 'customize'
@@ -161,6 +184,7 @@ interface AdminPortalProps {
   onSignOut: () => void;
   notify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
   syncState?: CloudSyncState;
+  cloudUid?: string | null;
   cloudEmail?: string | null;
   cloudIsAdmin?: boolean;
   lastCloudSync?: string | null;
@@ -173,6 +197,7 @@ interface AdminPortalProps {
   onOpenConflicts?: () => void;
   onPreviewTheme: (theme: InterfaceThemePrefs) => void;
   onRevertThemePreview: () => void;
+  initialGatePassCode?: string | null;
 }
 
 export const AdminPortal: React.FC<AdminPortalProps> = ({
@@ -184,6 +209,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   onSignOut,
   notify,
   syncState = 'local',
+  cloudUid = null,
   cloudEmail,
   cloudIsAdmin = false,
   lastCloudSync,
@@ -196,8 +222,50 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   onOpenConflicts,
   onPreviewTheme,
   onRevertThemePreview,
+  initialGatePassCode = null,
 }) => {
-  const [tab, setTab] = useState<AdminTab>('overview');
+  const [tab, rawSetTab] = useState<AdminTab>(initialGatePassCode ? 'staff' : 'overview');
+  const [settingsSection, setSettingsSection] = useState<'general' | 'greetings' | 'customize'>('general');
+  const [tabHistory, setTabHistory] = useState<AdminTab[]>([]);
+  const [adminClockTick, setAdminClockTick] = useState<Date>(() => new Date());
+  const [adminAlertingBusy, setAdminAlertingBusy] = useState(false);
+
+  useEffect(() => {
+    const t = window.setInterval(() => setAdminClockTick(new Date()), 30000);
+    return () => window.clearInterval(t);
+  }, []);
+
+  const setTab = (newTab: AdminTab) => {
+    if (newTab === 'greetings' || newTab === 'customize') {
+      setSettingsSection(newTab);
+      rawSetTab((prevTab) => {
+        if ('settings' !== prevTab) {
+          setTabHistory((h) => [...h.slice(-25), prevTab]);
+        }
+        return 'settings';
+      });
+      return;
+    }
+    if (newTab === 'settings') {
+      setSettingsSection('general');
+    }
+    rawSetTab((prevTab) => {
+      if (newTab !== prevTab) {
+        setTabHistory((h) => [...h.slice(-25), prevTab]);
+      }
+      return newTab;
+    });
+  };
+
+  const handleBack = () => {
+    if (tabHistory.length > 0) {
+      const prev = tabHistory[tabHistory.length - 1];
+      setTabHistory((h) => h.slice(0, -1));
+      rawSetTab(prev);
+    } else {
+      rawSetTab('overview');
+    }
+  };
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [resFilter, setResFilter] = useState<
@@ -230,6 +298,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   } | null>(null);
 
   const [selectedResidentId, setSelectedResidentId] = useState<string | null>(null);
+  const [sponsorStatementResident, setSponsorStatementResident] = useState<Resident | null>(null);
   const [paymentModal, setPaymentModal] = useState<{
     purpose: PaymentPurpose;
     residentId?: string;
@@ -258,6 +327,127 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     () => adminNotifications.filter((n) => !n.read).length,
     [adminNotifications]
   );
+  const unreadMessageCount = useMemo(
+    () =>
+      (state.portalMessages || []).filter(
+        (m) => m.recipientRole === 'admin' && !m.readByAdmin
+      ).length,
+    [state.portalMessages]
+  );
+  const unreadInboxCount = unreadNotifCount + unreadMessageCount;
+  const [noticeboardPendingCount, setNoticeboardPendingCount] = useState<number>(
+    () => (state.noticeboardPosts || []).filter((p) => p.status === 'Pending').length
+  );
+  const [pendingBookingsCount, setPendingBookingsCount] = useState<number>(
+    () =>
+      (state.publicBookings || []).filter(
+        (b) => b.st === 'New' || b.st === 'Under Review'
+      ).length
+  );
+  const [previewShowcaseOpen, setPreviewShowcaseOpen] = useState(false);
+  useEffect(() => {
+    if (!cloudEmail || !cloudIsAdmin) {
+      setNoticeboardPendingCount(
+        (state.noticeboardPosts || []).filter((p) => p.status === 'Pending').length
+      );
+      setPendingBookingsCount(
+        (state.publicBookings || []).filter(
+          (b) => b.st === 'New' || b.st === 'Under Review'
+        ).length
+      );
+    }
+  }, [state.noticeboardPosts, state.publicBookings, cloudEmail, cloudIsAdmin]);
+
+  const handleAdminSendPortalMessage = async (
+    draft: SendPortalMessageInput
+  ): Promise<boolean> => {
+    const cleanSubject = draft.subject.trim().slice(0, 180);
+    const cleanBody = draft.body.trim().slice(0, 2000);
+    if (!cleanSubject || !cleanBody) return false;
+
+    const isBroadcast = draft.targetSid === 'ALL';
+    const targetResident =
+      !isBroadcast && draft.targetSid
+        ? state.students.find((s) => s.id === draft.targetSid)
+        : undefined;
+    if (!isBroadcast && !targetResident) {
+      notify('Select a resident or choose All Active Residents.', 'error');
+      return false;
+    }
+
+    const cleanId = `msg_${Date.now()}_${uid()}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+    const rawThread =
+      draft.threadId ||
+      (isBroadcast
+        ? `bcast_${Date.now()}_${uid()}`
+        : `thread_${(targetResident?.id || 'res').replace(/[^a-zA-Z0-9_-]/g, '_')}_${uid()}`);
+    const cleanThreadId = rawThread.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+    const nowIso = new Date().toISOString();
+
+    const newMsg: PortalMessage = {
+      id: cleanId,
+      threadId: cleanThreadId,
+      senderRole: 'admin',
+      senderName: (state.cfg.adminName || 'Hostel Management').trim().slice(0, 140) || 'Hostel Management',
+      recipientRole: isBroadcast ? 'all_residents' : 'resident',
+      ...(!isBroadcast && targetResident
+        ? {
+            sid: targetResident.id.slice(0, 128),
+            ...(targetResident.ownerUid ? { ownerUid: targetResident.ownerUid } : {}),
+            ...(targetResident.email
+              ? { ownerEmail: targetResident.email.trim().toLowerCase() }
+              : {}),
+          }
+        : {}),
+      kind: isBroadcast ? (draft.kind === 'announcement' ? 'announcement' : 'update') : 'message',
+      topic: draft.topic || (isBroadcast ? 'Hostel Update' : 'Direct Message'),
+      subject: cleanSubject,
+      body: cleanBody,
+      readByAdmin: true,
+      readByResident: false,
+      createdAt: nowIso,
+    };
+
+    const mutate = (d: HostelState) => {
+      d.portalMessages = [...(d.portalMessages || []), newMsg];
+    };
+    const outcome = updateStateAndSync
+      ? await updateStateAndSync(mutate)
+      : { localOk: updateState(mutate), cloudStatus: 'local_only' as const, message: 'Saved locally.' };
+
+    if (!outcome.localOk) {
+      notify('Could not send message. Please try again.', 'error');
+      return false;
+    }
+
+    notify(
+      isBroadcast
+        ? outcome.cloudStatus === 'synced'
+          ? 'Hostel update published to all residents’ Inboxes.'
+          : 'Hostel update saved and queued for cloud sync.'
+        : outcome.cloudStatus === 'synced'
+          ? `Message sent to ${targetResident?.name}.`
+          : `Message to ${targetResident?.name} saved and queued for sync.`,
+      outcome.cloudStatus === 'synced' ? 'success' : 'info'
+    );
+    return true;
+  };
+
+  const handleAdminMarkMessageRead = (id: string) => {
+    updateState((d) => {
+      const target = (d.portalMessages || []).find((m) => m.id === id);
+      if (target && !target.readByAdmin) {
+        target.readByAdmin = true;
+      }
+    });
+  };
+
+  const handleAdminDeleteMessage = (id: string) => {
+    updateState((d) => {
+      d.portalMessages = (d.portalMessages || []).filter((m) => m.id !== id);
+    });
+    notify('Message removed from Inbox.', 'info');
+  };
 
   const triggerAdminNotificationCheck = () => {
     if (!notifPrefs.inAppEnabled) return;
@@ -279,10 +469,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     }
   };
 
+  const adminPlanTimeframesKey = JSON.stringify(state.cfg.planTimeframes || null);
+
   useEffect(() => {
     triggerAdminNotificationCheck();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    state.students.length,
     state.regs.length,
     state.pend.length,
     state.dmg.length,
@@ -290,7 +483,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     state.maintenanceTasks?.length,
     state.consumables?.length,
     state.cfg.lead,
-    state.cfg.planTimeframes,
+    adminPlanTimeframesKey,
   ]);
 
   // Management drawers
@@ -608,9 +801,22 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     () => getExpiredUnreservedResidents(state),
     [state]
   );
+  const backupReminderDays = Math.max(1, state.cfg.backupReminderDays ?? 7);
+  const lastBackupDateStr = state.cfg.lastBackupDate || state.cfg.lastDl;
   const backupDue =
-    !state.cfg.lastDl ||
-    (Date.now() - new Date(state.cfg.lastDl).getTime()) / 86400000 > 7;
+    !lastBackupDateStr ||
+    (Date.now() - new Date(lastBackupDateStr).getTime()) / 86400000 >= backupReminderDays;
+
+  const visitorCurfewTime = state.cfg.visitorCurfewTime || '21:00';
+  const visitorMaxHours = state.cfg.visitorMaxDurationHours ?? 4;
+  const securityModeEnabled = Boolean(state.cfg.securityModeEnabled);
+  const overstayedVisitors = useMemo(() => {
+    return (state.visitorPasses || []).filter(
+      (p) =>
+        p.status === 'Checked In' &&
+        getPassOverstayInfo(p, visitorCurfewTime, visitorMaxHours, adminClockTick).isOverstayed
+    );
+  }, [state.visitorPasses, visitorCurfewTime, visitorMaxHours, adminClockTick]);
 
   const targetNextSemId = (Number(state.cfg.sid) || 1) + 1;
 
@@ -843,8 +1049,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           'error'
         );
       } else if (outcome.cloudStatus === 'queued') {
+        triggerConfetti();
         notify('Payment approved, receipt issued & queued to sync when online.', 'success');
       } else {
+        triggerConfetti();
         notify('Payment approved, ledger posted & receipt issued.', 'success');
       }
       setReceiptPayment(created);
@@ -914,11 +1122,58 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   };
 
   const handleDownloadBackup = () => {
-    downloadJson(state, `tncty-hostel-backup-${today()}.json`);
+    const dt = today();
+    downloadJson(state, `tncty-hostel-backup-${dt}.json`);
     updateState((d) => {
-      d.cfg.lastDl = today();
+      d.cfg.lastDl = dt;
+      d.cfg.lastBackupDate = dt;
     });
     notify('Backup JSON file downloaded.', 'success');
+  };
+
+  const handleToggleSecurityMode = () => {
+    const nextVal = !Boolean(state.cfg.securityModeEnabled);
+    const ok = updateState((d) => {
+      d.cfg.securityModeEnabled = nextVal;
+      d.log.push({
+        t: new Date().toISOString(),
+        m: `Security Mode (High Alert) turned ${nextVal ? 'ON' : 'OFF'}`,
+        actor: 'Administrator',
+        cat: 'Security',
+      });
+    });
+    if (ok) {
+      notify(
+        nextVal
+          ? 'Security Mode activated — gate scanners are now in High Alert mode.'
+          : 'Security Mode deactivated — normal gate checks resumed.',
+        nextVal ? 'info' : 'success'
+      );
+    }
+  };
+
+  const handleAdminNotifyOverstays = async () => {
+    if (overstayedVisitors.length === 0) return;
+    setAdminAlertingBusy(true);
+    let sent = 0;
+    try {
+      for (const pass of overstayedVisitors) {
+        await sendHostOverstayNotification({
+          pass,
+          curfewTime: visitorCurfewTime,
+          state,
+          updateState,
+          actorName: state.cfg.adminName || 'Administrator',
+          cloudLinked: Boolean(cloudEmail && cloudIsAdmin),
+        });
+        sent++;
+      }
+      notify(`Dispatched overstay alert(s) to ${sent} responsible resident(s).`, 'success');
+    } catch {
+      notify('Could not send all overstay notifications.', 'error');
+    } finally {
+      setAdminAlertingBusy(false);
+    }
   };
 
   const handleRestoreFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1023,12 +1278,31 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
     { id: 'calendar', label: 'Calendar & Events', icon: <CalendarDays className="w-4 h-4" /> },
     { id: 'awards', label: 'Awards & Feedback', icon: <Trophy className="w-4 h-4" /> },
     {
-      id: 'notifications',
-      label: unreadNotifCount > 0 ? `Notifications (${unreadNotifCount})` : 'Notifications',
-      icon: <Bell className="w-4 h-4" />,
+      id: 'noticeboard',
+      label: noticeboardPendingCount > 0 ? `Noticeboard (${noticeboardPendingCount})` : 'Noticeboard',
+      icon: <Megaphone className="w-4 h-4" />,
     },
-    { id: 'greetings', label: 'Greetings', icon: <Sparkles className="w-4 h-4" /> },
-    { id: 'customize', label: 'Customize', icon: <Palette className="w-4 h-4" /> },
+    {
+      id: 'showcase',
+      label:
+        pendingBookingsCount > 0
+          ? `Showcase (${pendingBookingsCount})`
+          : 'Showcase & Referrals',
+      icon: <Globe className="w-4 h-4" />,
+    },
+    {
+      id: 'staff',
+      label:
+        overstayedVisitors.length > 0
+          ? `Staff & Gate (${overstayedVisitors.length}!)`
+          : 'Staff & Gate',
+      icon: <ShieldCheck className="w-4 h-4" />,
+    },
+    {
+      id: 'notifications',
+      label: unreadInboxCount > 0 ? `Inbox (${unreadInboxCount})` : 'Inbox',
+      icon: <Inbox className="w-4 h-4" />,
+    },
     { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
   ];
 
@@ -1073,9 +1347,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
       title: 'End-of-Year Awards & Feedback',
       subtitle: 'Manage resident voting game percentages and review yearly service suggestions.',
     },
+    noticeboard: {
+      title: 'Noticeboard & Marketplace',
+      subtitle: 'Moderate resident study groups, rideshares, moving-out sales, and lost-and-found notices.',
+    },
+    showcase: {
+      title: 'Life at TNCTY & Referrals',
+      subtitle: 'Customize the public showcase slideshow, services, booking queue, and resident referral rewards.',
+    },
+    staff: {
+      title: 'Staff Portals & Gate Check-In',
+      subtitle: 'Create and remove staff accounts, assign portal access, scan one-off visitor QR passes, and audit gate logs.',
+    },
     notifications: {
-      title: 'Notifications center',
-      subtitle: 'Persistent alerts for registrations, payments, inventory discrepancies, maintenance, and low stock.',
+      title: 'Portal Inbox',
+      subtitle: 'Two-way resident messages, official hostel announcements, and persistent system updates.',
     },
     greetings: {
       title: 'Greetings & campaigns',
@@ -1096,8 +1382,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
   return (
     <div className="min-h-screen bg-[var(--ui-canvas)] text-[var(--ui-ink)] flex">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-[var(--ui-sidebar)] text-[var(--ui-sidebar-text)] sticky top-0 h-screen border-r border-white/10 no-print">
-        <div className="p-5 border-b border-white/10 flex items-center gap-3">
+      <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-[var(--ui-sidebar)] text-[var(--ui-sidebar-text)] sticky top-0 h-screen overflow-y-auto sidebar-scroll border-r border-white/10 no-print">
+        <div className="px-4 py-4 border-b border-white/10 flex items-center gap-3 shrink-0">
           <div className="bg-white rounded-lg p-1.5 shrink-0">
             <BrandLogo className="h-8 w-auto" />
           </div>
@@ -1123,7 +1409,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           </button>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+        <nav
+          aria-label="Administrator navigation"
+          className="flex-1 px-2.5 py-2.5 space-y-0.5"
+        >
           {navItems.map((item) => {
             const active = tab === item.id;
             return (
@@ -1131,7 +1420,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-all duration-150 cursor-pointer relative ${
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium leading-5 transition-colors duration-150 cursor-pointer relative text-left ${
                   active
                     ? 'bg-white/14 text-[var(--ui-sidebar-text)]'
                     : 'text-[var(--ui-sidebar-muted)] hover:bg-[var(--ui-sidebar-hover)] hover:text-[var(--ui-sidebar-text)]'
@@ -1140,17 +1429,19 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 {active && (
                   <span
                     aria-hidden="true"
-                    className="absolute left-0 top-2 bottom-2 w-1 rounded-r bg-[var(--ui-secondary)]"
+                    className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r bg-[var(--ui-secondary)]"
                   />
                 )}
-                {item.icon}
+                <span className="shrink-0 flex items-center justify-center">
+                  {item.icon}
+                </span>
                 <span className="truncate">{item.label}</span>
               </button>
             );
           })}
         </nav>
 
-        <div className="p-4 border-t border-white/10 space-y-2.5">
+        <div className="p-3 border-t border-white/10 space-y-2 shrink-0">
           <CloudStatusBadge
             syncState={syncState}
             cloudEmail={cloudEmail}
@@ -1163,22 +1454,26 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           <PWAInstallButton variant="dark" />
           <button
             type="button"
-            onClick={handleOpenSamplePortal}
-            className="w-full flex items-center justify-center gap-2 rounded-lg border border-[var(--ui-secondary)]/45 bg-white/8 hover:bg-white/15 px-3 py-2 text-xs font-semibold text-[#F8EBCB] transition-colors cursor-pointer"
+            onClick={handleToggleSecurityMode}
+            className={`w-full flex items-center justify-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+              securityModeEnabled
+                ? 'border-red-400 bg-red-600 text-white animate-pulse'
+                : 'border-white/20 bg-white/8 hover:bg-white/15 text-[#F8EBCB]'
+            }`}
           >
-            <Eye className="w-3.5 h-3.5" />
-            Sample resident app
+            <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+            {securityModeEnabled ? 'Security Mode: ON' : 'Security Mode: OFF'}
           </button>
           <button
             type="button"
             onClick={() => {
               setTab('accounts');
             }}
-            className="w-full text-left rounded-lg bg-white/8 hover:bg-white/12 transition-colors px-3 py-2 text-xs cursor-pointer"
+            className="w-full text-left rounded-lg bg-white/8 hover:bg-white/12 transition-colors px-3 py-1.5 text-xs cursor-pointer"
           >
             <div className="flex items-center justify-between text-[var(--ui-secondary)] font-semibold">
               <span className="flex items-center gap-1.5">
-                <Scale className="w-3.5 h-3.5" /> Ledger status
+                <Scale className="w-3.5 h-3.5 shrink-0" /> Ledger status
               </span>
               <span>{recon.balanced ? 'Balanced' : 'Check'}</span>
             </div>
@@ -1189,9 +1484,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           <button
             type="button"
             onClick={onSignOut}
-            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-[var(--ui-sidebar-muted)] hover:bg-[var(--ui-sidebar-hover)] hover:text-[var(--ui-sidebar-text)] transition-colors cursor-pointer"
+            className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-xs font-medium text-[var(--ui-sidebar-muted)] hover:bg-[var(--ui-sidebar-hover)] hover:text-[var(--ui-sidebar-text)] transition-colors cursor-pointer"
           >
-            <LogOut className="w-4 h-4" />
+            <LogOut className="w-4 h-4 shrink-0" />
             Sign out
           </button>
         </div>
@@ -1225,6 +1520,15 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             </button>
           </div>
 
+          {(tab !== 'overview' || tabHistory.length > 0) && (
+            <BackButton
+              onClick={handleBack}
+              variant="dark"
+              label="Back"
+              className="shrink-0"
+            />
+          )}
+
           <button
             type="button"
             onClick={() => setTab('overview')}
@@ -1255,7 +1559,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             <div className="hidden sm:inline-flex">
               <NotificationBellButton
                 variant="brand"
-                unreadCount={unreadNotifCount}
+                unreadCount={unreadInboxCount}
                 onClick={() => setTab('notifications')}
               />
             </div>
@@ -1299,7 +1603,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
             <MobileHeaderMenu
               variant="brand"
-              unreadCount={unreadNotifCount}
+              unreadCount={unreadInboxCount}
               insertInstallBeforeId="customize"
               actions={[
                 {
@@ -1329,9 +1633,9 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                 },
                 {
                   id: 'notifications',
-                  label: 'Notifications',
-                  icon: <Bell className="w-4 h-4 shrink-0" />,
-                  badge: unreadNotifCount,
+                  label: 'Inbox',
+                  icon: <Inbox className="w-4 h-4 shrink-0" />,
+                  badge: unreadInboxCount,
                   onClick: () => setTab('notifications'),
                 },
                 {
@@ -1366,7 +1670,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               className="fixed inset-0 bg-black/50"
               onClick={() => setMobileMenuOpen(false)}
             />
-            <div className="relative z-10 w-72 max-w-[85vw] bg-[var(--ui-sidebar)] text-[var(--ui-sidebar-text)] h-full flex flex-col p-4 overflow-y-auto shadow-2xl">
+            <div className="relative z-10 w-72 max-w-[85vw] bg-[var(--ui-sidebar)] text-[var(--ui-sidebar-text)] h-full flex flex-col p-4 overflow-y-auto sidebar-scroll shadow-2xl">
               <div className="flex items-center justify-between pb-3 mb-3 border-b border-white/10">
                 <span className="font-display font-bold text-sm truncate">{state.cfg.name}</span>
                 <button
@@ -1407,12 +1711,16 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   type="button"
                   onClick={() => {
                     setMobileMenuOpen(false);
-                    handleOpenSamplePortal();
+                    handleToggleSecurityMode();
                   }}
-                  className="w-full flex items-center justify-center gap-2 rounded-lg border border-[var(--ui-secondary)]/45 bg-white/8 hover:bg-white/15 px-3 py-2 text-xs font-semibold text-[#F8EBCB] transition-colors cursor-pointer"
+                  className={`w-full flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                    securityModeEnabled
+                      ? 'border-red-400 bg-red-600 text-white animate-pulse'
+                      : 'border-white/20 bg-white/8 hover:bg-white/15 text-[#F8EBCB]'
+                  }`}
                 >
-                  <Eye className="w-3.5 h-3.5" />
-                  Sample resident app
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  {securityModeEnabled ? 'Security Mode: ON' : 'Security Mode: OFF'}
                 </button>
                 <button
                   type="button"
@@ -1432,9 +1740,85 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
 
         {/* Scrollable Workspace */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-10 max-w-7xl w-full mx-auto">
+          {/* Top navigation Back button bar */}
+          {(tab !== 'overview' || tabHistory.length > 0) && (
+            <div className="mb-4 flex items-center justify-between gap-3 animate-slide-left no-print">
+              <BackButton
+                onClick={handleBack}
+                label={
+                  tabHistory.length > 0
+                    ? `Back to ${pageTitle[tabHistory[tabHistory.length - 1]].title}`
+                    : 'Back to Overview'
+                }
+              />
+              <span className="text-xs text-[var(--ui-muted)] font-medium hidden sm:inline">
+                Viewing {pageTitle[tab].title}
+              </span>
+            </div>
+          )}
+
           {/* ---------------- OVERVIEW TAB (exact Master Spec §24 card order!) ---------------- */}
           {tab === 'overview' && (
             <div className="space-y-5 animate-view-in">
+              {/* Live Overstay & Security Mode Alert Banner */}
+              {(overstayedVisitors.length > 0 || securityModeEnabled) && (
+                <div
+                  className={`rounded-2xl border-2 p-4 flex flex-wrap items-center justify-between gap-3 ${
+                    overstayedVisitors.length > 0
+                      ? 'border-red-500 bg-red-600 text-white animate-pulse shadow-lg'
+                      : 'border-red-500 bg-red-950 text-red-100'
+                  }`}
+                >
+                  <div className="flex items-start gap-3">
+                    {overstayedVisitors.length > 0 ? (
+                      <AlertOctagon className="w-6 h-6 shrink-0 mt-0.5 text-white" />
+                    ) : (
+                      <ShieldAlert className="w-6 h-6 shrink-0 mt-0.5 text-red-300" />
+                    )}
+                    <div>
+                      <div className="text-xs font-black uppercase tracking-wider">
+                        {overstayedVisitors.length > 0
+                          ? `OVERSTAY ALERT: ${overstayedVisitors.length} visitor${overstayedVisitors.length > 1 ? 's' : ''} past curfew (${visitorCurfewTime})`
+                          : 'SECURITY MODE: HIGH ALERT ACTIVE'}
+                      </div>
+                      <p className="text-xs opacity-90 mt-0.5">
+                        {overstayedVisitors.length > 0
+                          ? `${overstayedVisitors.map((p) => `${p.visitorName} (Host: ${p.hostName})`).join(', ')} still checked in.`
+                          : `Enhanced gate verification active. Closing curfew ${visitorCurfewTime}, max visit ${visitorMaxHours}h.`}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {overstayedVisitors.length > 0 && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={adminAlertingBusy}
+                        onClick={() => void handleAdminNotifyOverstays()}
+                        className="bg-white text-red-700 hover:bg-red-50 border-0 font-bold"
+                      >
+                        <BellRing className="w-3.5 h-3.5" />
+                        Alert Hosts
+                      </Button>
+                    )}
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setTab('staff')}
+                    >
+                      Open Gate Monitor
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleToggleSecurityMode}
+                    >
+                      {securityModeEnabled ? 'Turn Off Alert' : 'Activate Security Mode'}
+                    </Button>
+                  </div>
+                </div>
+              )}
+
               {/* Unified Banner Slideshow + Personalized Quotations & Messages */}
               <BannerSlideshow
                 isAdmin
@@ -1752,7 +2136,12 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   )}
                   {backupDue && (
                     <div className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--ui-muted)]">
-                      <span>Weekly JSON backup recommended to keep an offline copy of your ledger.</span>
+                      <span>
+                        Scheduled backup due ({backupReminderDays}-day cycle).
+                        {lastBackupDateStr
+                          ? ` Last backup: ${lastBackupDateStr}.`
+                          : ' No offline backup downloaded yet.'}
+                      </span>
                       <Button variant="secondary" size="sm" onClick={handleDownloadBackup}>
                         <Download className="w-3.5 h-3.5" />
                         Download backup
@@ -1891,14 +2280,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   >
                     <FileSpreadsheet className="w-3.5 h-3.5" />
                     Reports & registers
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={handleOpenSamplePortal}
-                  >
-                    <Eye className="w-3.5 h-3.5" />
-                    Sample resident app
                   </Button>
                 </div>
               </div>
@@ -2059,7 +2440,13 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                       <p className="text-xs text-[var(--ui-muted)]">
                         <b>{voteCount}</b> vote{voteCount === 1 ? '' : 's'} cast across{' '}
                         <b>{activeCats}</b> active categories · <b>{winnerCount}</b> winner
-                        {winnerCount === 1 ? '' : 's'} published · <b>{reviewList.length}</b>{' '}
+                        {winnerCount === 1 ? '' : 's'}{' '}
+                        {winnerCount > 0
+                          ? state.cfg.winnersPublished
+                            ? 'released'
+                            : 'prepared (on hold)'
+                          : 'published'}{' '}
+                        · <b>{reviewList.length}</b>{' '}
                         service review{reviewList.length === 1 ? '' : 's'} (Avg rating:{' '}
                         <b>{avgScore}{avgScore !== '—' ? ' / 5' : ''}</b>)
                       </p>
@@ -2095,16 +2482,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   }
                 />
               )}
-
-              <SampleResidentCard
-                summary={sampleSummary}
-                currency={state.cfg.cur}
-                onOpenPortal={handleOpenSamplePortal}
-                onChangeScenario={handleChangeSampleScenario}
-                onReset={handleResetSampleSandbox}
-                onApprovePending={handleApproveSamplePending}
-                compact
-              />
             </div>
           )}
 
@@ -2410,15 +2787,6 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                   </>
                 )}
               </div>
-
-              <SampleResidentCard
-                summary={sampleSummary}
-                currency={state.cfg.cur}
-                onOpenPortal={handleOpenSamplePortal}
-                onChangeScenario={handleChangeSampleScenario}
-                onReset={handleResetSampleSandbox}
-                onApprovePending={handleApproveSamplePending}
-              />
             </div>
           )}
 
@@ -3094,11 +3462,71 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             />
           )}
 
-          {/* ---------------- NOTIFICATIONS TAB ---------------- */}
+          {/* ---------------- NOTICEBOARD & MARKETPLACE TAB ---------------- */}
+          {tab === 'noticeboard' && (
+            <NoticeboardView
+              role="admin"
+              state={state}
+              cloudLinked={Boolean(cloudEmail && cloudIsAdmin)}
+              cloudUid={cloudUid}
+              updateState={updateState}
+              updateStateAndSync={updateStateAndSync}
+              notify={notify}
+              onPendingCountChange={setNoticeboardPendingCount}
+            />
+          )}
+
+          {/* ---------------- STAFF PORTALS & GATE SCANNER TAB ---------------- */}
+          {tab === 'staff' && (
+            <AdminStaffManager
+              state={state}
+              cloudLinked={Boolean(cloudEmail && cloudIsAdmin)}
+              cloudUid={cloudUid || undefined}
+              updateState={updateState}
+              updateStateAndSync={updateStateAndSync}
+              notify={notify}
+              initialGatePassCode={initialGatePassCode || undefined}
+            />
+          )}
+
+          {/* ---------------- SHOWCASE & REFERRALS TAB ---------------- */}
+          {tab === 'showcase' && (
+            <AdminShowcaseManager
+              state={state}
+              cloudLinked={Boolean(cloudEmail && cloudIsAdmin)}
+              updateState={updateState}
+              updateStateAndSync={updateStateAndSync}
+              notify={notify}
+              onPreviewShowcase={() => setPreviewShowcaseOpen(true)}
+              onPendingBookingsChange={setPendingBookingsCount}
+              onAdmitFromBooking={(bk, referrer) => {
+                setEditingResident(null);
+                setAdmitPrefill({
+                  aid: bk.id,
+                  name: bk.name,
+                  phone: bk.phone,
+                  email: bk.email,
+                  cat: bk.cat,
+                  extra: {
+                    referredByCode: bk.referralCode,
+                    referredBySid: referrer?.id,
+                  },
+                });
+                setResidentFormOpen(true);
+              }}
+            />
+          )}
+
+          {/* ---------------- PORTAL INBOX TAB ---------------- */}
           {tab === 'notifications' && (
             <NotificationsPanel
               role="admin"
               notifications={adminNotifications}
+              messages={state.portalMessages || []}
+              students={state.students}
+              onSendMessage={handleAdminSendPortalMessage}
+              onMarkMessageRead={handleAdminMarkMessageRead}
+              onDeleteMessage={handleAdminDeleteMessage}
               prefs={notifPrefs}
               prefsScopeKey="admin"
               onUpdatePrefs={setNotifPrefs}
@@ -3184,7 +3612,7 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
             />
           )}
 
-          {/* ---------------- SETTINGS TAB ---------------- */}
+          {/* ---------------- SETTINGS TAB (includes Greetings & Appearance sub-tabs) ---------------- */}
           {tab === 'settings' && (
             <SettingsPanel
               state={state}
@@ -3232,13 +3660,59 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
               onChangeSampleScenario={handleChangeSampleScenario}
               onResetSampleResident={handleResetSampleSandbox}
               onApproveSamplePending={handleApproveSamplePending}
+              activeSection={settingsSection}
+              onSectionChange={setSettingsSection}
+              greetingsContent={
+                <GreetingManagerView
+                  state={state}
+                  updateState={updateState}
+                  notify={notify}
+                />
+              }
+              customizeContent={
+                <CustomizationPanel
+                  role="admin"
+                  displayName={adminDisplayName}
+                  subtitle={cloudEmail || 'Administrator portal'}
+                  initialPhoto={state.cfg.adminPhoto || ''}
+                  initialTheme={state.cfg.adminTheme}
+                  onPreviewTheme={onPreviewTheme}
+                  onRevertPreview={onRevertThemePreview}
+                  onSave={async ({ name, photo, theme }) => {
+                    const mutator = (d: HostelState) => {
+                      if (name) d.cfg.adminName = name;
+                      d.cfg.adminPhoto = photo;
+                      d.cfg.adminTheme = theme;
+                    };
+                    if (updateStateAndSync) {
+                      const res = await updateStateAndSync(mutator);
+                      if (res.localOk) {
+                        notify(
+                          res.cloudStatus === 'synced'
+                            ? 'Admin appearance & photo saved to cloud.'
+                            : res.message,
+                          res.cloudStatus === 'synced' ? 'success' : 'info'
+                        );
+                      }
+                      return res;
+                    }
+                    const ok = updateState(mutator);
+                    if (ok) notify('Admin appearance & photo saved.', 'success');
+                    return {
+                      localOk: ok,
+                      cloudStatus: ok ? 'local_only' : 'error',
+                      message: ok ? 'Saved locally.' : 'Could not save changes.',
+                    };
+                  }}
+                />
+              }
             />
           )}
         </main>
       </div>
 
       {/* Mobile Bottom Navigation (pill-highlighted active icon dock matching reference) */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[var(--ui-surface)]/95 backdrop-blur-md border-t border-[var(--ui-border)] shadow-[0_-6px_24px_-16px_rgba(16,63,61,0.3)] grid grid-cols-5 h-[68px] px-2 pb-[env(safe-area-inset-bottom)] no-print">
+      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[var(--ui-surface)] border-t border-[var(--ui-border)] shadow-[0_-6px_24px_-16px_rgba(16,63,61,0.3)] grid grid-cols-5 h-[68px] px-2 pb-[env(safe-area-inset-bottom)] no-print">
         {(
           [
             ['overview', 'Home', <LayoutDashboard key="o" className="w-[18px] h-[18px]" />],
@@ -3324,7 +3798,21 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
         onIssuedActivation={(res, activationCode) =>
           setCredModal({ resident: res, tempPw: '', activationCode })
         }
+        onOpenSponsorStatement={(res) => setSponsorStatementResident(res)}
       />
+
+      {sponsorStatementResident && (
+        <SponsorStatementModal
+          open={Boolean(sponsorStatementResident)}
+          onClose={() => setSponsorStatementResident(null)}
+          state={state}
+          resident={sponsorStatementResident}
+          role="admin"
+          cloudLinked={Boolean(cloudEmail && cloudIsAdmin)}
+          ownerUid={sponsorStatementResident.ownerUid}
+          notify={notify}
+        />
+      )}
 
       <PaymentModal
         open={Boolean(paymentModal)}
@@ -3713,6 +4201,8 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             nrel: r.nrel,
                             np1: r.np1,
                             consent: r.consent,
+                            referredByCode: r.referralCode,
+                            referredBySid: r.referredBySid,
                           },
                         });
                         setResidentFormOpen(true);
@@ -3957,6 +4447,10 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
                             name: a.name,
                             phone: a.phone,
                             cat: a.cat,
+                            extra: {
+                              referredByCode: a.referralCode,
+                              referredBySid: a.referredBySid,
+                            },
                           });
                           setResidentFormOpen(true);
                         }}
@@ -4150,6 +4644,17 @@ export const AdminPortal: React.FC<AdminPortalProps> = ({
           setTab('inventory');
         }}
       />
+      {previewShowcaseOpen && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-[var(--ui-canvas)]">
+          <ShowcaseView
+            previewMode
+            state={state}
+            onGoToLogin={() => setPreviewShowcaseOpen(false)}
+            onClosePreview={() => setPreviewShowcaseOpen(false)}
+            notify={notify}
+          />
+        </div>
+      )}
     </div>
   );
 };

@@ -89,16 +89,24 @@ export const FittedSlideImage: React.FC<{
   src: string;
   alt: string;
   className?: string;
+  ambientBlur?: boolean;
   onError?: () => void;
-}> = ({ src, alt, className = '', onError }) => (
+}> = ({ src, alt, className = '', ambientBlur = false, onError }) => (
   <div className={`relative w-full h-full overflow-hidden bg-[#0E2F2D] ${className}`}>
-    <img
-      src={src}
-      alt=""
-      aria-hidden="true"
-      referrerPolicy="no-referrer"
-      className="absolute inset-0 w-full h-full object-cover scale-125 blur-2xl opacity-60 brightness-[0.62] saturate-125 pointer-events-none select-none"
-    />
+    {ambientBlur ? (
+      <img
+        src={src}
+        alt=""
+        aria-hidden="true"
+        referrerPolicy="no-referrer"
+        className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-55 brightness-[0.62] pointer-events-none select-none transform-gpu"
+      />
+    ) : (
+      <div
+        aria-hidden="true"
+        className="absolute inset-0 bg-gradient-to-br from-[#0D3331] via-[#13544E] to-[#1D7A6E] opacity-80 pointer-events-none"
+      />
+    )}
     <div
       aria-hidden="true"
       className="absolute inset-0 bg-gradient-to-b from-black/15 via-transparent to-black/25 pointer-events-none"
@@ -167,6 +175,33 @@ type CarouselItem =
 
 type SlideshowMode = 'all' | 'photos' | 'quotes';
 
+const SLIDE_TRANSITIONS = [
+  'crossDissolve',
+  'slideLeftParallax',
+  'slideRightParallax',
+  'pushUp',
+  'pushDown',
+  'zoomInKenBurns',
+  'zoomOutSettle',
+  'flip3DY',
+  'flip3DX',
+  'cubeSwing',
+  'diagonalWipe',
+  'irisCircle',
+  'curtainSplit',
+  'shutterSlice',
+  'velvetTilt',
+] as const;
+
+type SlideTransitionId = (typeof SLIDE_TRANSITIONS)[number];
+
+function pickRandomSlideTransition(prev?: SlideTransitionId): SlideTransitionId {
+  const pool = prev
+    ? SLIDE_TRANSITIONS.filter((id) => id !== prev)
+    : SLIDE_TRANSITIONS;
+  return pool[Math.floor(Math.random() * pool.length)] || 'crossDissolve';
+}
+
 export const BannerSlideshow: React.FC<{
   slides: BannerSlide[];
   isAdmin?: boolean;
@@ -206,6 +241,11 @@ export const BannerSlideshow: React.FC<{
   const [mode, setMode] = useState<SlideshowMode>('all');
   const [quoteSeed, setQuoteSeed] = useState(0);
   const [index, setIndex] = useState(0);
+  const [exitingIndex, setExitingIndex] = useState<number | null>(null);
+  const [activeTransition, setActiveTransition] = useState<SlideTransitionId>(() =>
+    pickRandomSlideTransition()
+  );
+  const [transitionTick, setTransitionTick] = useState(0);
   const [paused, setPaused] = useState(false);
   const [brokenIds, setBrokenIds] = useState<Set<string>>(() => new Set());
   const [lightboxSlide, setLightboxSlide] = useState<BannerSlide | null>(null);
@@ -292,8 +332,32 @@ export const BannerSlideshow: React.FC<{
   const isCurrentQuote = currentItem?.kind === 'quote';
 
   useEffect(() => {
-    if (index >= totalSlides) setIndex(0);
+    if (index >= totalSlides) {
+      setIndex(0);
+      setExitingIndex(null);
+    }
   }, [index, totalSlides]);
+
+  useEffect(() => {
+    if (exitingIndex === null) return;
+    const clearTimer = window.setTimeout(() => {
+      setExitingIndex(null);
+    }, 760);
+    return () => window.clearTimeout(clearTimer);
+  }, [exitingIndex, transitionTick]);
+
+  const commitSlideIndex = useCallback(
+    (nextIdx: number) => {
+      if (totalSlides <= 0) return;
+      const normalized = ((nextIdx % totalSlides) + totalSlides) % totalSlides;
+      if (normalized === safeIndex) return;
+      setExitingIndex(safeIndex);
+      setActiveTransition((prev) => pickRandomSlideTransition(prev));
+      setTransitionTick((t) => t + 1);
+      setIndex(normalized);
+    },
+    [totalSlides, safeIndex]
+  );
 
   // Adaptive auto-advance: give quotes slightly longer comfortable reading time
   useEffect(() => {
@@ -304,20 +368,18 @@ export const BannerSlideshow: React.FC<{
     if (prefersReduced) return;
     const delayMs = isCurrentQuote ? 7200 : 5200;
     const timer = window.setTimeout(() => {
-      setIndex((prev) => (prev + 1) % totalSlides);
+      commitSlideIndex(safeIndex + 1);
     }, delayMs);
     return () => window.clearTimeout(timer);
-  }, [paused, totalSlides, safeIndex, isCurrentQuote]);
+  }, [paused, totalSlides, safeIndex, isCurrentQuote, commitSlideIndex]);
 
   const goPrev = useCallback(() => {
-    if (totalSlides <= 0) return;
-    setIndex((prev) => (prev - 1 + totalSlides) % totalSlides);
-  }, [totalSlides]);
+    commitSlideIndex(safeIndex - 1);
+  }, [commitSlideIndex, safeIndex]);
 
   const goNext = useCallback(() => {
-    if (totalSlides <= 0) return;
-    setIndex((prev) => (prev + 1) % totalSlides);
-  }, [totalSlides]);
+    commitSlideIndex(safeIndex + 1);
+  }, [commitSlideIndex, safeIndex]);
 
   const shuffleQuotes = useCallback((e?: React.MouseEvent) => {
     e?.stopPropagation();
@@ -326,6 +388,8 @@ export const BannerSlideshow: React.FC<{
 
   const handleModeChange = (nextMode: SlideshowMode) => {
     setMode(nextMode);
+    setExitingIndex(null);
+    setTransitionTick(0);
     setIndex(0);
   };
 
@@ -365,10 +429,24 @@ export const BannerSlideshow: React.FC<{
     >
       {/* Frameless floating hero surface — no outer white border or rigid box */}
       <div
-        className={`relative w-full ${heightCls} rounded-2xl sm:rounded-3xl overflow-hidden bg-[#0E2F2D] shadow-[0_18px_42px_-20px_rgba(12,48,46,0.42)] dark:shadow-[0_20px_46px_-18px_rgba(0,0,0,0.68)] group select-none`}
+        className={`slideshow-stage relative w-full ${heightCls} rounded-2xl sm:rounded-3xl overflow-hidden bg-[#0E2F2D] shadow-[0_18px_42px_-20px_rgba(12,48,46,0.42)] dark:shadow-[0_20px_46px_-18px_rgba(0,0,0,0.68)] group select-none`}
       >
           {items.map((item, i) => {
             const isActive = i === safeIndex;
+            const isExiting = exitingIndex === i && exitingIndex !== safeIndex;
+            const prevIndex = (safeIndex - 1 + totalSlides) % totalSlides;
+            const nextIndex = (safeIndex + 1) % totalSlides;
+            const shouldMount = isActive || isExiting || i === prevIndex || i === nextIndex;
+            if (!shouldMount) return null;
+
+            const isTransitioningNow = exitingIndex !== null;
+            const txLayerCls = isActive
+              ? isTransitioningNow
+                ? `z-20 slide-tx-enter slide-tx-${activeTransition}-in`
+                : 'z-20 opacity-100'
+              : isExiting
+                ? `z-10 pointer-events-none slide-tx-exit slide-tx-${activeTransition}-out`
+                : 'opacity-0 z-0 pointer-events-none';
 
             if (item.kind === 'builtin') {
               const s = item.slide;
@@ -378,23 +456,38 @@ export const BannerSlideshow: React.FC<{
                 <div
                   key={item.id}
                   aria-hidden={!isActive}
-                  className={`absolute inset-0 bg-gradient-to-br ${s.gradientClass} transition-opacity duration-500 ease-out flex items-end ${
-                    isActive ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'
-                  }`}
+                  className={`absolute inset-0 bg-gradient-to-br ${s.gradientClass} flex items-end ${txLayerCls}`}
                 >
                   <svg
                     aria-hidden="true"
-                    className="absolute right-0 top-0 h-full w-2/3 opacity-[0.12] pointer-events-none"
-                    viewBox="0 0 400 220"
+                    className="absolute right-0 top-0 h-full w-3/4 opacity-[0.26] pointer-events-none"
+                    viewBox="0 0 460 220"
                     fill="none"
                     preserveAspectRatio="xMaxYMid slice"
                   >
-                    <circle cx="330" cy="40" r="110" stroke="#C6A15B" strokeWidth="1.5" />
-                    <circle cx="330" cy="40" r="76" stroke="#FFFFFF" strokeWidth="1" />
                     <path
-                      d="M190 220 L310 60 L430 220"
-                      stroke="#C6A15B"
-                      strokeWidth="1.5"
+                      d="M40 28 C160 -8, 280 94, 470 22"
+                      stroke="#F5D06B"
+                      strokeWidth="1.4"
+                      strokeOpacity="0.7"
+                    />
+                    <path
+                      d="M70 52 C195 104, 305 16, 470 64"
+                      stroke="#5EEAD4"
+                      strokeWidth="1.25"
+                      strokeOpacity="0.65"
+                    />
+                    <path
+                      d="M120 185 C245 128, 340 210, 470 142"
+                      stroke="#F5D06B"
+                      strokeWidth="1.15"
+                      strokeOpacity="0.55"
+                    />
+                    <path
+                      d="M145 204 C270 158, 355 218, 470 166"
+                      stroke="#5EEAD4"
+                      strokeWidth="1.0"
+                      strokeOpacity="0.5"
                     />
                   </svg>
                   <div className="relative z-10 w-full p-4 sm:p-6 flex items-end justify-between gap-4">
@@ -413,7 +506,7 @@ export const BannerSlideshow: React.FC<{
                       <button
                         type="button"
                         onClick={() => onNavigateTab(s.ctaTab!)}
-                        className="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C6A15B] text-[#102E2C] text-xs font-semibold hover:brightness-95 transition-all cursor-pointer whitespace-nowrap shrink-0"
+                        className="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#C6A15B] text-[#102E2C] text-xs font-semibold hover:brightness-95 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                       >
                         {s.ctaLabel}
                         <ChevronRight className="w-3.5 h-3.5" />
@@ -432,9 +525,7 @@ export const BannerSlideshow: React.FC<{
                 <div
                   key={item.id}
                   aria-hidden={!isActive}
-                  className={`absolute inset-0 transition-opacity duration-500 ease-out ${
-                    isActive ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'
-                  }`}
+                  className={`absolute inset-0 ${txLayerCls}`}
                 >
                   {isBroken ? (
                     <div className="absolute inset-0 bg-gradient-to-br from-[#0D3331] via-[#13544E] to-[#1D7A6E] flex items-center justify-center">
@@ -457,6 +548,7 @@ export const BannerSlideshow: React.FC<{
                       <FittedSlideImage
                         src={s.image}
                         alt={s.title || hostelName}
+                        ambientBlur={isActive}
                         onError={() =>
                           setBrokenIds((prev) => {
                             const next = new Set(prev);
@@ -477,7 +569,7 @@ export const BannerSlideshow: React.FC<{
                       }}
                       aria-label="Expand picture"
                       title="View full picture"
-                      className="absolute bottom-3 right-3 z-20 inline-flex items-center justify-center w-8 h-8 rounded-full bg-black/45 hover:bg-black/70 backdrop-blur-md text-white/90 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
+                      className="absolute bottom-3 right-3 z-20 inline-flex items-center justify-center w-8 h-8 rounded-full bg-black/60 hover:bg-black/80 text-white/95 opacity-85 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
                     >
                       <Maximize2 className="w-3.5 h-3.5" />
                     </button>
@@ -540,20 +632,40 @@ export const BannerSlideshow: React.FC<{
               <div
                 key={item.id}
                 aria-hidden={!isActive}
-                className={`absolute inset-0 bg-gradient-to-br ${gradient} transition-opacity duration-500 ease-out flex flex-col justify-between p-4 sm:p-6 ${
-                  isActive ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none'
-                }`}
+                className={`absolute inset-0 bg-gradient-to-br ${gradient} flex flex-col justify-between p-4 sm:p-6 ${txLayerCls}`}
               >
-                {/* Decorative architectural quote flourish */}
+                {/* Signature TNCTY gold & teal silk filaments */}
                 <svg
                   aria-hidden="true"
-                  className="absolute right-0 bottom-0 h-full w-3/5 opacity-[0.1] pointer-events-none"
-                  viewBox="0 0 360 220"
+                  className="absolute right-0 bottom-0 h-full w-3/4 opacity-[0.24] pointer-events-none"
+                  viewBox="0 0 440 220"
                   fill="none"
                   preserveAspectRatio="xMaxYMax slice"
                 >
-                  <circle cx="315" cy="185" r="125" stroke="#C6A15B" strokeWidth="1.5" />
-                  <circle cx="315" cy="185" r="88" stroke="#FFFFFF" strokeWidth="1" />
+                  <path
+                    d="M30 198 C165 138, 285 214, 450 132"
+                    stroke="#F5D06B"
+                    strokeWidth="1.35"
+                    strokeOpacity="0.65"
+                  />
+                  <path
+                    d="M75 214 C205 162, 315 224, 450 160"
+                    stroke="#5EEAD4"
+                    strokeWidth="1.2"
+                    strokeOpacity="0.6"
+                  />
+                  <path
+                    d="M150 24 C255 68, 345 10, 450 48"
+                    stroke="#F5D06B"
+                    strokeWidth="1.05"
+                    strokeOpacity="0.45"
+                  />
+                  <path
+                    d="M180 42 C275 84, 365 28, 450 68"
+                    stroke="#5EEAD4"
+                    strokeWidth="0.95"
+                    strokeOpacity="0.42"
+                  />
                 </svg>
                 <Quote
                   aria-hidden="true"
@@ -599,7 +711,7 @@ export const BannerSlideshow: React.FC<{
             <button
               type="button"
               onClick={onManageGreetings}
-              className="absolute top-3 right-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/45 hover:bg-black/65 backdrop-blur-md text-white text-xs font-medium border border-white/20 transition-all cursor-pointer whitespace-nowrap"
+              className="absolute top-3 right-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/60 hover:bg-black/80 text-white text-xs font-medium border border-white/20 transition-colors cursor-pointer whitespace-nowrap"
             >
               <Sparkles className="w-3.5 h-3.5 text-[#F0D38E]" />
               <span>Edit quotes</span>
@@ -609,7 +721,7 @@ export const BannerSlideshow: React.FC<{
               <button
                 type="button"
                 onClick={onManageSlides}
-                className="absolute top-3 right-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/55 hover:bg-black/75 backdrop-blur-md text-white text-xs font-medium border border-white/20 transition-all cursor-pointer whitespace-nowrap"
+                className="absolute top-3 right-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/65 hover:bg-black/85 text-white text-xs font-medium border border-white/20 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Images className="w-3.5 h-3.5" />
                 <span>Edit slides</span>
@@ -623,7 +735,7 @@ export const BannerSlideshow: React.FC<{
                 type="button"
                 onClick={goPrev}
                 aria-label="Previous slide"
-                className="hidden sm:flex absolute left-2.5 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/35 hover:bg-black/60 backdrop-blur-sm text-white items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
+                className="hidden sm:flex absolute left-2.5 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/55 hover:bg-black/75 text-white items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -631,7 +743,7 @@ export const BannerSlideshow: React.FC<{
                 type="button"
                 onClick={goNext}
                 aria-label="Next slide"
-                className="hidden sm:flex absolute right-2.5 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/35 hover:bg-black/60 backdrop-blur-sm text-white items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
+                className="hidden sm:flex absolute right-2.5 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/55 hover:bg-black/75 text-white items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -664,7 +776,7 @@ export const BannerSlideshow: React.FC<{
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setIndex(i)}
+                onClick={() => commitSlideIndex(i)}
                 aria-label={
                   item.kind === 'quote'
                     ? `Show message ${i + 1}: ${item.greeting.message.category}`
@@ -723,7 +835,7 @@ export const BannerSlideshow: React.FC<{
           aria-modal="true"
           aria-label={lightboxSlide.title || 'Full banner photo'}
           onClick={() => setLightboxSlide(null)}
-          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center p-4 sm:p-8"
+          className="fixed inset-0 z-50 bg-black/92 flex items-center justify-center p-4 sm:p-8"
         >
           <button
             type="button"
@@ -1136,7 +1248,7 @@ export const SlideshowManagerContent: React.FC<{
                     {/* Uncropped live preview matching exact slideshow appearance */}
                     <div className="relative h-36 w-full bg-[#0E2F2D] overflow-hidden">
                       <FittedSlideImage src={s.image} alt={s.title || `Slide ${idx + 1}`} />
-                      <div className="absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/60 backdrop-blur-sm text-white text-[11px] font-medium tabular-nums">
+                      <div className="absolute top-2 left-2 z-10 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/70 text-white text-[11px] font-medium tabular-nums">
                         <GripVertical className="w-3 h-3 text-white/75" />
                         <span>#{idx + 1}</span>
                       </div>

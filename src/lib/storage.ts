@@ -8,6 +8,7 @@ import {
   uid,
 } from './constants';
 import { postJournal } from './ledger';
+import { checkAndPushBirthdayNotifications } from './notifications';
 import { buildDefaultRoomTemplate } from './inventory';
 import { DEFAULT_PLAN_TIMEFRAMES } from './paymentTimeframes';
 import { deriveAcademicYearLabelFromDate } from './semester';
@@ -86,6 +87,8 @@ export function seedEmptyState(): HostelState {
       planTimeframes: { ...DEFAULT_PLAN_TIMEFRAMES },
       awardsEnabled: false,
       awardsTitle: 'TNCTY End-of-Year Awards & Honors',
+      awardsWelcomeMessage:
+        'Welcome to our annual awards and yearly service reviews here at TENACITY Hostel! Celebrate fellow residents who brightened hostel life this year and share your thoughts to help us keep campus living extraordinary.',
       serviceReviewsEnabled: false,
       serviceReviewsTitle: 'Yearly Hostel Service Review & Suggestions',
       semesterStatus: 'active',
@@ -93,6 +96,10 @@ export function seedEmptyState(): HostelState {
       reservationFeeAmount: 20000,
       holidayNotice: '',
       rentalAdjustmentNotice: '',
+      visitorCurfewTime: '21:00',
+      visitorMaxDurationHours: 4,
+      securityModeEnabled: false,
+      backupReminderDays: 7,
     },
     rateHistory: [
       {
@@ -129,6 +136,8 @@ export function seedEmptyState(): HostelState {
     stockMovements: [],
     maintenanceTasks: [],
     notifications: [],
+    portalMessages: [],
+    noticeboardPosts: [],
     hostelEvents: [],
     plannerItems: [],
     awardCategories: DEFAULT_AWARD_CATEGORIES.map((c) => ({ ...c })),
@@ -446,6 +455,136 @@ export function buildSampleState(preserveAdminHash?: string): HostelState {
     ],
   });
 
+  s.portalMessages = [
+    {
+      id: `msg_${uid()}`,
+      threadId: `broadcast_${uid()}`,
+      senderRole: 'admin',
+      senderName: 'Administrator',
+      recipientRole: 'all_residents',
+      kind: 'announcement',
+      topic: 'Hostel Update',
+      subject: 'Welcome to Semester 1 · Portal Inbox Live',
+      body: 'Use this Inbox to receive official hostel announcements, billing & inspection updates, or message Hostel Management directly anytime.',
+      readByAdmin: true,
+      readByResident: false,
+      createdAt: new Date(Date.now() - 86400000).toISOString(),
+    },
+    {
+      id: `msg_${uid()}`,
+      threadId: 'thread_s_1',
+      senderRole: 'resident',
+      senderName: 'Chikondi Banda',
+      senderSid: 's_1',
+      recipientRole: 'admin',
+      sid: 's_1',
+      ownerEmail: 'chikondi@example.com',
+      kind: 'message',
+      topic: 'Room & Facilities',
+      subject: 'Study desk lamp bulb replacement',
+      body: 'Hello Management, could maintenance check the study desk lamp bulb in Room 01 when convenient? Everything else in the room is great.',
+      readByAdmin: false,
+      readByResident: true,
+      createdAt: new Date(Date.now() - 3600000).toISOString(),
+    },
+  ];
+
+  s.noticeboardPosts = [
+    {
+      id: 'nb_sample_study_1',
+      category: 'Study Group',
+      title: 'Calculus & Statistics Exam Prep Group',
+      body: 'Hosting a calm evening revision session covering past papers and problem sets. Bring your notes and calculator — everyone welcome regardless of year.',
+      authorRole: 'resident',
+      authorName: 'Chikondi Banda',
+      authorSid: 's_1',
+      authorRoom: 'Room 01',
+      eventDate: addMonths(base, 0),
+      eventTime: '18:30',
+      location: 'Hostel Common Study Area',
+      contactNote: 'Drop by Room 01 or meet us at the main study table.',
+      status: 'Approved',
+      pinned: true,
+      moderatedBy: 'Administrator',
+      moderatedAt: new Date(Date.now() - 7200000).toISOString(),
+      createdAt: new Date(Date.now() - 86400000).toISOString(),
+      updatedAt: new Date(Date.now() - 7200000).toISOString(),
+    },
+    {
+      id: 'nb_sample_ride_1',
+      category: 'Rideshare',
+      title: 'Saturday Morning Ride to Zomba Town & Blantyre',
+      body: 'Leaving the hostel gate at 07:30 Saturday morning. 3 seats available for anyone heading to Zomba Market or Blantyre town to split fuel fairly.',
+      authorRole: 'resident',
+      authorName: 'Yamikani Mwale',
+      authorSid: 's_3',
+      authorRoom: 'Room 03',
+      price: 3500,
+      currency: 'MK',
+      eventDate: addMonths(base, 0),
+      eventTime: '07:30',
+      location: 'Main Hostel Gate → Zomba Town / Blantyre',
+      contactNote: 'Reach me at Room 03 before Friday 19:00 to reserve a seat.',
+      status: 'Approved',
+      moderatedBy: 'Administrator',
+      moderatedAt: new Date(Date.now() - 10800000).toISOString(),
+      createdAt: new Date(Date.now() - 64800000).toISOString(),
+      updatedAt: new Date(Date.now() - 10800000).toISOString(),
+    },
+    {
+      id: 'nb_sample_sale_1',
+      category: 'For Sale',
+      title: 'Economics Textbook & Study Desk Lamp (Moving Out)',
+      body: 'Clean second-hand Principles of Economics (latest edition, no torn pages) plus a working LED desk lamp. Selling together or separately before semester closing.',
+      authorRole: 'resident',
+      authorName: 'Thoko Phiri',
+      authorSid: 's_2',
+      authorRoom: 'Room 02',
+      price: 18000,
+      currency: 'MK',
+      location: 'Room 02 (Inspect anytime after 17:00)',
+      contactNote: 'Knock on Room 02 to inspect before buying.',
+      status: 'Approved',
+      moderatedBy: 'Administrator',
+      moderatedAt: new Date(Date.now() - 14400000).toISOString(),
+      createdAt: new Date(Date.now() - 43200000).toISOString(),
+      updatedAt: new Date(Date.now() - 14400000).toISOString(),
+    },
+    {
+      id: 'nb_sample_lf_1',
+      category: 'Lost & Found',
+      lostFoundKind: 'Found',
+      title: 'Found Black USB-C Laptop Charger near Laundry Line',
+      body: 'Picked up a black USB-C charger with a small blue tape mark on the cable near the back drying area yesterday afternoon. Handed safely to the caretaker desk.',
+      authorRole: 'admin',
+      authorName: 'Hostel Management',
+      location: 'Caretaker Desk / Reception',
+      contactNote: 'Claim from the caretaker by describing the adapter brand.',
+      status: 'Approved',
+      moderatedBy: 'Administrator',
+      moderatedAt: new Date(Date.now() - 21600000).toISOString(),
+      createdAt: new Date(Date.now() - 21600000).toISOString(),
+      updatedAt: new Date(Date.now() - 21600000).toISOString(),
+    },
+    {
+      id: 'nb_sample_pending_1',
+      category: 'For Sale',
+      title: 'Electric Kettle & Two Storage Crates',
+      body: 'Used for one semester, clean and working perfectly. Available after exams next week.',
+      authorRole: 'resident',
+      authorName: 'Mphatso Chirwa',
+      authorSid: 's_4',
+      authorRoom: 'Shared 01',
+      price: 12000,
+      currency: 'MK',
+      location: 'Shared 01',
+      contactNote: 'Visit Shared 01 after 16:00.',
+      status: 'Pending',
+      createdAt: new Date(Date.now() - 1800000).toISOString(),
+      updatedAt: new Date(Date.now() - 1800000).toISOString(),
+    },
+  ];
+
   s.log.push({
     t: new Date().toISOString(),
     m: 'Balanced sample data loaded (all ledger entries reconciled)',
@@ -462,7 +601,7 @@ export function loadState(): HostelState {
     if (!raw) return seedEmptyState();
     const parsed = JSON.parse(raw) as Partial<HostelState>;
     const base = seedEmptyState();
-    return {
+    const st: HostelState = {
       ...base,
       ...parsed,
       cfg: { ...base.cfg, ...(parsed.cfg || {}) },
@@ -493,6 +632,8 @@ export function loadState(): HostelState {
       stockMovements: parsed.stockMovements || [],
       maintenanceTasks: parsed.maintenanceTasks || [],
       notifications: parsed.notifications || [],
+      portalMessages: parsed.portalMessages || [],
+      noticeboardPosts: parsed.noticeboardPosts || [],
       hostelEvents: parsed.hostelEvents || [],
       plannerItems: parsed.plannerItems || [],
       awardCategories:
@@ -505,8 +646,31 @@ export function loadState(): HostelState {
       serviceReviews: parsed.serviceReviews || [],
       slides: parsed.slides || [],
     };
+    checkAndPushBirthdayNotifications(st);
+    return st;
   } catch {
     return seedEmptyState();
+  }
+}
+
+let pendingBackupTimer: ReturnType<typeof setTimeout> | null = null;
+let lastBackupDayWritten = '';
+
+function writeDailyBackupSnapshot(dayKey: string, serialized: string): void {
+  try {
+    const bkRaw = localStorage.getItem(BACKUP_KEY);
+    const bk: Record<string, string> = bkRaw ? JSON.parse(bkRaw) : {};
+    bk[dayKey] = serialized;
+    const keys = Object.keys(bk).sort();
+    if (keys.length > 3) {
+      keys.slice(0, keys.length - 3).forEach((k) => delete bk[k]);
+    }
+    localStorage.setItem(BACKUP_KEY, JSON.stringify(bk));
+    lastBackupDayWritten = dayKey;
+  } catch {
+    try {
+      localStorage.removeItem(BACKUP_KEY);
+    } catch {}
   }
 }
 
@@ -515,18 +679,18 @@ export function saveState(state: HostelState): { ok: boolean; error?: string } {
     const serialized = JSON.stringify(state);
     localStorage.setItem(STORAGE_KEY, serialized);
 
-    // Save automatic daily snapshot (retaining last 14 days)
-    try {
-      const bkRaw = localStorage.getItem(BACKUP_KEY);
-      const bk: Record<string, string> = bkRaw ? JSON.parse(bkRaw) : {};
-      bk[today()] = serialized;
-      const keys = Object.keys(bk).sort();
-      if (keys.length > 14) {
-        keys.slice(0, keys.length - 14).forEach((k) => delete bk[k]);
-      }
-      localStorage.setItem(BACKUP_KEY, JSON.stringify(bk));
-    } catch {
-      // Snapshot quota reached — primary save already succeeded
+    const dayKey = today();
+    if (pendingBackupTimer) {
+      clearTimeout(pendingBackupTimer);
+      pendingBackupTimer = null;
+    }
+    if (lastBackupDayWritten !== dayKey) {
+      writeDailyBackupSnapshot(dayKey, serialized);
+    } else {
+      pendingBackupTimer = setTimeout(() => {
+        pendingBackupTimer = null;
+        writeDailyBackupSnapshot(dayKey, serialized);
+      }, 1500);
     }
     return { ok: true };
   } catch (e) {

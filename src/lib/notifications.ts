@@ -20,6 +20,18 @@ const daysBetween = (fromDate: string, toDate: string): number => {
   return Math.round((b - a) / 86400000);
 };
 
+export function isBirthdayOnDate(dob: string | undefined, isoDate: string): boolean {
+  if (!dob || !isoDate) return false;
+  const isoParts = isoDate.split('-');
+  if (isoParts.length < 3) return false;
+  const mmdd = `${isoParts[1]}-${isoParts[2]}`;
+  const dobParts = dob.trim().split('-');
+  if (dobParts.length < 2) return false;
+  const resMmDd =
+    dobParts.length >= 3 ? `${dobParts[1]}-${dobParts[2]}` : `${dobParts[0]}-${dobParts[1]}`;
+  return resMmDd === mmdd;
+}
+
 const PREFS_PREFIX = 'tncty_notif_prefs_v1_';
 
 export const DEFAULT_NOTIFICATION_PREFS: NotificationPreferences = {
@@ -332,6 +344,21 @@ export function generateRoleNotifications(
       }
     }
 
+    // 9. Resident birthdays today
+    const currentYear = t.slice(0, 4);
+    state.students
+      .filter((s) => !s.former && isBirthdayOnDate(s.dob, t))
+      .forEach((s) => {
+        pushIfNew(`adm_bday_${s.id}_${currentYear}`, {
+          recipientRole: 'admin',
+          sid: s.id,
+          title: `🎂 Resident Birthday Today: ${s.name}`,
+          body: `${s.preferredName || s.name.split(' ')[0]} celebrates their birthday today (${t}). An automatic Happy Birthday wish has been sent to their portal.`,
+          category: 'Birthday',
+          linkTab: 'calendar',
+        });
+      });
+
     return created;
   }
 
@@ -591,6 +618,20 @@ export function generateRoleNotifications(
       });
   }
 
+  // 10. Automatic Happy Birthday greeting on resident's birthday
+  if (!res.former && isBirthdayOnDate(res.dob, t)) {
+    const currentYear = t.slice(0, 4);
+    const hostelName = state.cfg.name || 'TENACITY Hostel';
+    pushIfNew(`bday_${res.id}_${currentYear}`, {
+      recipientRole: 'resident',
+      ...baseOwner,
+      title: `🎉 Happy Birthday, ${res.preferredName || res.name.split(' ')[0]}!`,
+      body: `Wishing you a wonderful and joyous birthday filled with success and great memories at ${hostelName}! 🎂`,
+      category: 'Birthday',
+      linkTab: 'planner',
+    });
+  }
+
   return created;
 }
 
@@ -642,4 +683,44 @@ export function buildManualLateReminderNotification(
     dedupeKey: `manual_rent_${resident.id}_${t}_${uid()}`.slice(0, 180),
   };
 }
+
+/**
+ * Checks all active residents for today's date of birth and automatically
+ * sends a Happy Birthday notification/message to the resident.
+ */
+export function checkAndPushBirthdayNotifications(state: HostelState, todayStr?: string): number {
+  const t = todayStr || today();
+  const currentYear = t.split('-')[0];
+  if (!currentYear) return 0;
+  let addedCount = 0;
+
+  if (!state.notifications) state.notifications = [];
+  const existingKeys = new Set(state.notifications.map((n) => n.dedupeKey));
+
+  for (const res of state.students || []) {
+    if (res.former || !isBirthdayOnDate(res.dob, t)) continue;
+    const dedupeKey = `bday_${res.id}_${currentYear}`;
+    if (!existingKeys.has(dedupeKey)) {
+      const hostelName = state.cfg.name || 'TENACITY Hostel';
+      state.notifications.push({
+        id: `notif_${uid()}`,
+        recipientRole: 'resident',
+        sid: res.id,
+        ...(res.ownerUid ? { ownerUid: res.ownerUid } : {}),
+        ...(res.email ? { ownerEmail: res.email.toLowerCase() } : {}),
+        title: `🎉 Happy Birthday, ${res.preferredName || res.name.split(' ')[0]}!`,
+        body: `Wishing you a wonderful and joyous birthday filled with success and great memories at ${hostelName}! 🎂`,
+        category: 'Birthday',
+        linkTab: 'planner',
+        read: false,
+        createdAt: new Date().toISOString(),
+        dedupeKey,
+      });
+      existingKeys.add(dedupeKey);
+      addedCount++;
+    }
+  }
+  return addedCount;
+}
+
 

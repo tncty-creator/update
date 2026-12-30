@@ -535,7 +535,10 @@ export const NewResidentOnboardingPortal: React.FC<NewResidentOnboardingPortalPr
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--ui-border)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--ui-border)]">
+              <Button variant="secondary" onClick={onSignOut}>
+                Back to Sign in
+              </Button>
               <Button variant="primary" onClick={handleStep1Continue}>
                 Agree &amp; Continue to Step 2
               </Button>
@@ -938,17 +941,27 @@ export const NewResidentOnboardingPortal: React.FC<NewResidentOnboardingPortalPr
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--ui-border)]">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setSkippedChecklist(true);
-                  setStep(4);
-                }}
-              >
-                Finish checklist later &amp; await verification
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setStep(2)}
+                >
+                  Back to Profile
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setSkippedChecklist(true);
+                    setStep(4);
+                  }}
+                >
+                  Finish checklist later &amp; await verification
+                </Button>
+              </div>
               <Button type="submit" variant="primary" disabled={busy}>
                 <CheckCircle2 className="w-4 h-4" />
                 {busy ? 'Submitting...' : 'Submit Check-In Checklist'}

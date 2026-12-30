@@ -71,6 +71,7 @@ import type {
   Payment,
   PendingPayment,
   PlannerItem,
+  PortalMessage,
   ReconciliationRecord,
   RegistrationRequest,
   Resident,
@@ -492,6 +493,15 @@ export function sanitizeConfigForCloud(cfg: HostelConfig): Record<string, unknow
     ...(typeof cfg.awardsTitle === 'string' && cfg.awardsTitle
       ? { awardsTitle: cfg.awardsTitle.slice(0, 120) }
       : {}),
+    ...(typeof cfg.awardsWelcomeMessage === 'string' && cfg.awardsWelcomeMessage.trim()
+      ? { awardsWelcomeMessage: cfg.awardsWelcomeMessage.trim().slice(0, 600) }
+      : {}),
+    ...(typeof cfg.awardsDeadline === 'string' && cfg.awardsDeadline.trim()
+      ? { awardsDeadline: cfg.awardsDeadline.trim().slice(0, 32) }
+      : {}),
+    ...(typeof cfg.winnersPublished === 'boolean'
+      ? { winnersPublished: cfg.winnersPublished }
+      : {}),
     ...(typeof cfg.serviceReviewsEnabled === 'boolean'
       ? { serviceReviewsEnabled: cfg.serviceReviewsEnabled }
       : {}),
@@ -525,6 +535,25 @@ export function sanitizeConfigForCloud(cfg: HostelConfig): Record<string, unknow
       : {}),
     ...(cfg.semesterNumberInYear === 1 || cfg.semesterNumberInYear === 2
       ? { semesterNumberInYear: cfg.semesterNumberInYear }
+      : {}),
+    ...(typeof cfg.visitorCurfewTime === 'string' && cfg.visitorCurfewTime.trim()
+      ? { visitorCurfewTime: cfg.visitorCurfewTime.trim().slice(0, 10) }
+      : {}),
+    ...(typeof cfg.visitorMaxDurationHours === 'number' &&
+    Number.isFinite(cfg.visitorMaxDurationHours) &&
+    cfg.visitorMaxDurationHours >= 0
+      ? { visitorMaxDurationHours: Math.max(0.5, Math.min(24, cfg.visitorMaxDurationHours)) }
+      : {}),
+    ...(typeof cfg.securityModeEnabled === 'boolean'
+      ? { securityModeEnabled: cfg.securityModeEnabled }
+      : {}),
+    ...(typeof cfg.backupReminderDays === 'number' &&
+    Number.isFinite(cfg.backupReminderDays) &&
+    cfg.backupReminderDays >= 1
+      ? { backupReminderDays: Math.max(1, Math.min(90, Math.round(cfg.backupReminderDays))) }
+      : {}),
+    ...(typeof cfg.lastBackupDate === 'string' && cfg.lastBackupDate.trim()
+      ? { lastBackupDate: cfg.lastBackupDate.trim().slice(0, 24) }
       : {}),
     updatedAt: new Date().toISOString().slice(0, 40),
   });
@@ -601,6 +630,13 @@ const ALLOWED_RESIDENT_CLOUD_KEYS = new Set([
   'consent',
   'photo',
   'theme',
+  'referralCode',
+  'referredByCode',
+  'referredBySid',
+  'referredCount',
+  'referralAdmittedCount',
+  'referralPriorityBadge',
+  'referralRewardNote',
   'createdAt',
 ]);
 
@@ -621,8 +657,44 @@ function sanitizeResidentForCloud(r: Resident): Record<string, unknown> {
     r.plan === 'special'
       ? r.plan
       : 'full';
+  if (typeof r.carry === 'number') {
+    if (Number.isFinite(r.carry) && r.carry >= 0) picked.carry = r.carry;
+    else delete picked.carry;
+  }
+  if (typeof r.carryCredit === 'number') {
+    if (Number.isFinite(r.carryCredit) && r.carryCredit >= 0) picked.carryCredit = r.carryCredit;
+    else delete picked.carryCredit;
+  }
+  if (
+    r.clearanceStatus !== 'Cleared' &&
+    r.clearanceStatus !== 'Outstanding Balance' &&
+    (r.clearanceStatus as string | undefined) !== 'Outstanding balance'
+  ) {
+    delete picked.clearanceStatus;
+  }
+  if (
+    r.yearConfirmationStatus !== 'pending' &&
+    r.yearConfirmationStatus !== 'confirmed' &&
+    r.yearConfirmationStatus !== 'repeating'
+  ) {
+    delete picked.yearConfirmationStatus;
+  }
+  for (const numKey of [
+    'academicYear',
+    'yearRolloverFromYear',
+    'yearRolloverToYear',
+    'reservationFeePaidSemId',
+    'reservationFeeAmount',
+  ]) {
+    if (numKey in picked) {
+      const num = Number(picked[numKey]);
+      if (Number.isFinite(num) && num >= 0) picked[numKey] = num;
+      else delete picked[numKey];
+    }
+  }
   return stripUndefined({
     ...picked,
+    id: String(r.id || '').slice(0, 128),
     un: String(r.un || '').slice(0, 32) || 'TNC',
     name: String(r.name || '').slice(0, 140) || 'Resident',
     phone: String(r.phone || '').slice(0, 40),
@@ -635,6 +707,9 @@ function sanitizeResidentForCloud(r: Resident): Record<string, unknown> {
       : {}),
     since: String(r.since || '').slice(0, 20),
     createdAt: String(r.createdAt || new Date().toISOString()).slice(0, 40),
+    ...(typeof r.dob === 'string' && r.dob.trim()
+      ? { dob: r.dob.trim().slice(0, 20) }
+      : {}),
     ...(typeof r.preferredName === 'string'
       ? { preferredName: r.preferredName.slice(0, 80) }
       : {}),
@@ -646,6 +721,14 @@ function sanitizeResidentForCloud(r: Resident): Record<string, unknown> {
       : {}),
     ...(typeof r.photo === 'string' ? { photo: r.photo.slice(0, 65000) } : {}),
     ...(Array.isArray(r.stayHistory) ? { stayHistory: r.stayHistory.slice(-30) } : {}),
+    ...(r.terms && typeof r.terms === 'object'
+      ? {
+          terms: {
+            v: Math.max(1, nonNegNum(r.terms.v, 1)),
+            at: String(r.terms.at || '').slice(0, 40),
+          },
+        }
+      : { terms: undefined }),
     ...(r.ren && typeof r.ren === 'object'
       ? {
           ren: {
@@ -698,6 +781,9 @@ const ALLOWED_REG_CLOUD_KEYS = new Set([
   'reviewedAt',
   'reviewedBy',
   'history',
+  'referralCode',
+  'referredBySid',
+  'referredByName',
 ]);
 
 function sanitizeRegForCloud(r: RegistrationRequest): Record<string, unknown> {
@@ -868,17 +954,19 @@ function sanitizeJournalForCloud(j: JournalEntry): Record<string, unknown> {
 
 function sanitizeTemplateForCloud(t: RoomInventoryTemplate): Record<string, unknown> {
   return stripUndefined({
-    ...t,
-    name: String(t.name || 'Template').slice(0, 120),
-    items: (t.items || []).slice(0, 40).map((it) => {
+    id: String(t.id || '').slice(0, 128),
+    roomId: String(t.roomId || 'default').slice(0, 128) || 'default',
+    name: String(t.name || 'Template').slice(0, 120) || 'Template',
+    items: (Array.isArray(t.items) ? t.items : []).slice(0, 40).map((it) => {
       const { photo, ...rest } = it;
       return stripUndefined({
         ...rest,
         name: String(rest.name || 'Item').slice(0, 120),
         description: rest.description ? String(rest.description).slice(0, 300) : undefined,
-        photo: photo && photo.length <= 32000 ? photo : undefined,
+        photo: typeof photo === 'string' && photo.length <= 32000 ? photo : undefined,
       });
     }),
+    updatedAt: String(t.updatedAt || new Date().toISOString()).slice(0, 40),
   });
 }
 
@@ -956,15 +1044,63 @@ function sanitizeInspectionForCloud(
 }
 
 function sanitizeAssetForCloud(a: HostelAsset): Record<string, unknown> {
-  const { photo, ...rest } = a;
+  const validCond =
+    a.condition === 'New' ||
+    a.condition === 'Good' ||
+    a.condition === 'Fair' ||
+    a.condition === 'Damaged' ||
+    a.condition === 'Needs Replacement'
+      ? a.condition
+      : 'Good';
+  const validStatus =
+    a.status === 'Active' ||
+    a.status === 'In Repair' ||
+    a.status === 'Transferred' ||
+    a.status === 'Missing' ||
+    a.status === 'Disposed'
+      ? a.status
+      : 'Active';
   return stripUndefined({
-    ...rest,
-    photo: photo && photo.length <= 65000 ? photo : undefined,
-    history: rest.history ? rest.history.slice(-50) : undefined,
+    id: String(a.id || '').slice(0, 128),
+    assetNo: String(a.assetNo || 'AST-001').slice(0, 40) || 'AST-001',
+    name: String(a.name || 'Asset').slice(0, 140) || 'Asset',
+    category: String(a.category || 'General').slice(0, 80) || 'General',
+    qty: nonNegNum(a.qty, 0),
+    purchaseDate: String(a.purchaseDate || '').slice(0, 20),
+    purchasePrice: nonNegNum(a.purchasePrice, 0),
+    ...(a.supplier ? { supplier: String(a.supplier).slice(0, 120) } : {}),
+    ...(a.serialNo ? { serialNo: String(a.serialNo).slice(0, 120) } : {}),
+    ...(a.warranty ? { warranty: String(a.warranty).slice(0, 120) } : {}),
+    location: String(a.location || 'Hostel').slice(0, 120) || 'Hostel',
+    condition: validCond,
+    status: validStatus,
+    ...(typeof a.photo === 'string' && a.photo.length <= 65000 ? { photo: a.photo } : {}),
+    ...(a.receiptNote ? { receiptNote: String(a.receiptNote).slice(0, 300) } : {}),
+    ...(Array.isArray(a.history) ? { history: a.history.slice(-50) } : {}),
   });
 }
 
 function sanitizeAwardCategoryForCloud(c: AwardCategory): Record<string, unknown> {
+  const validDesign =
+    c.cardDesign === 'crystal' ||
+    c.cardDesign === 'velvet' ||
+    c.cardDesign === 'executive' ||
+    c.cardDesign === 'custom'
+      ? c.cardDesign
+      : undefined;
+  const validLayout =
+    c.customTemplateLayout === 'left' ||
+    c.customTemplateLayout === 'center' ||
+    c.customTemplateLayout === 'right'
+      ? c.customTemplateLayout
+      : undefined;
+  const cleanBg =
+    typeof c.customTemplateBg === 'string' &&
+    c.customTemplateBg.length > 0 &&
+    c.customTemplateBg.length <= 65000
+      ? c.customTemplateBg
+      : undefined;
+
   return stripUndefined({
     id: String(c.id || '').slice(0, 128),
     title: String(c.title || 'Award Category').slice(0, 120) || 'Award Category',
@@ -974,6 +1110,9 @@ function sanitizeAwardCategoryForCloud(c: AwardCategory): Record<string, unknown
     ...(typeof c.order === 'number' && Number.isFinite(c.order) && c.order >= 0
       ? { order: c.order }
       : {}),
+    ...(validDesign ? { cardDesign: validDesign } : {}),
+    ...(cleanBg ? { customTemplateBg: cleanBg } : {}),
+    ...(validLayout ? { customTemplateLayout: validLayout } : {}),
   });
 }
 
@@ -1019,6 +1158,9 @@ function sanitizeAwardWinnerForCloud(w: AwardWinner): Record<string, unknown> {
     congratsMessage:
       String(w.congratsMessage || 'Congratulations on your TNCTY Hostel Award!').slice(0, 1000) ||
       'Congratulations!',
+    ...(typeof w.prizeMessage === 'string' && w.prizeMessage.trim()
+      ? { prizeMessage: w.prizeMessage.trim().slice(0, 600) }
+      : {}),
     ...(w.semesterLabel ? { semesterLabel: String(w.semesterLabel).slice(0, 80) } : {}),
     publishedAt: String(w.publishedAt || new Date().toISOString()).slice(0, 40),
     publishedBy: String(w.publishedBy || 'Administrator').slice(0, 120) || 'Administrator',
@@ -1085,6 +1227,455 @@ function sanitizeServiceReviewForCloud(r: ServiceReview): Record<string, unknown
   });
 }
 
+function sanitizeSecurityForCloud(
+  sec: HostelState['security'] | Record<string, unknown>,
+  now = new Date().toISOString()
+): Record<string, unknown> {
+  const s = sec as Record<string, unknown>;
+  const autoLockRaw = Number(s.autoLockMinutes);
+  const autoLockMinutes =
+    Number.isFinite(autoLockRaw) && autoLockRaw >= 0 && autoLockRaw <= 120
+      ? Math.round(autoLockRaw)
+      : 15;
+  return stripUndefined({
+    totpEnabled: Boolean(s.totpEnabled),
+    ...(typeof s.totpSecret === 'string' && s.totpSecret
+      ? { totpSecret: s.totpSecret.slice(0, 128) }
+      : {}),
+    ...(typeof s.lastTotpStep === 'number' && Number.isFinite(s.lastTotpStep) && s.lastTotpStep >= 0
+      ? { lastTotpStep: s.lastTotpStep }
+      : {}),
+    factor3Enabled: Boolean(s.factor3Enabled),
+    ...(typeof s.factor3Hash === 'string' && s.factor3Hash
+      ? { factor3Hash: s.factor3Hash.slice(0, 200) }
+      : {}),
+    ...(Array.isArray(s.recoveryCodeHashes)
+      ? {
+          recoveryCodeHashes: s.recoveryCodeHashes
+            .map((h) => String(h ?? '').slice(0, 200))
+            .filter(Boolean)
+            .slice(0, 12),
+        }
+      : {}),
+    autoLockMinutes,
+    updatedAt: String(s.updatedAt || now).slice(0, 40),
+  });
+}
+
+function sanitizeRoomForCloud(r: Room): Record<string, unknown> {
+  const capNum = Number(r.cap);
+  return stripUndefined({
+    id: String(r.id || '').slice(0, 128),
+    name: String(r.name || 'Room').trim().slice(0, 80) || 'Room',
+    cap: Number.isFinite(capNum) ? Math.max(1, Math.min(20, Math.round(capNum))) : 1,
+    type: r.type === 'Shared' ? 'Shared' : 'Single',
+  });
+}
+
+function sanitizeDamageForCloud(
+  d: DamageCharge,
+  studentsById?: Map<string, Resident>
+): Record<string, unknown> {
+  const enriched = studentsById ? enrichOwner(d, studentsById) : d;
+  const amtNum = Number(enriched.amt);
+  return stripUndefined({
+    id: String(enriched.id || '').slice(0, 128),
+    sid: String(enriched.sid || '').slice(0, 128),
+    ...(enriched.ownerUid ? { ownerUid: String(enriched.ownerUid).slice(0, 128) } : {}),
+    ...(enriched.ownerEmail
+      ? { ownerEmail: String(enriched.ownerEmail).toLowerCase().slice(0, 200) }
+      : {}),
+    date: String(enriched.date || '').slice(0, 20),
+    desc: String(enriched.desc || 'Damage charge').trim().slice(0, 400) || 'Damage charge',
+    amt: Number.isFinite(amtNum) && amtNum > 0 ? Math.round(amtNum * 100) / 100 : 1,
+    ...(typeof enriched.evidenceNote === 'string'
+      ? { evidenceNote: enriched.evidenceNote.slice(0, 500) }
+      : {}),
+    ...(enriched.journalId ? { journalId: String(enriched.journalId).slice(0, 128) } : {}),
+    recordedBy: String(enriched.recordedBy || 'Administrator').slice(0, 80),
+  });
+}
+
+function sanitizeExpenseForCloud(e: Expense): Record<string, unknown> {
+  const amtNum = Number(e.amt);
+  const cleanRev =
+    e.rev && typeof e.rev === 'object'
+      ? stripUndefined({
+          date: String(e.rev.date || '').slice(0, 20),
+          why: String(e.rev.why || '').slice(0, 300),
+          by: String(e.rev.by || 'Administrator').slice(0, 80),
+        })
+      : undefined;
+  return stripUndefined({
+    id: String(e.id || '').slice(0, 128),
+    date: String(e.date || '').slice(0, 20),
+    cat: String(e.cat || 'Other').trim().slice(0, 80) || 'Other',
+    desc: String(e.desc || 'Expense').trim().slice(0, 400) || 'Expense',
+    amt: Number.isFinite(amtNum) && amtNum > 0 ? Math.round(amtNum * 100) / 100 : 1,
+    method: String(e.method || 'Cash').slice(0, 60),
+    ...(typeof e.ref === 'string' ? { ref: e.ref.slice(0, 120) } : {}),
+    by: String(e.by || 'Administrator').slice(0, 80),
+    ...(e.journalId ? { journalId: String(e.journalId).slice(0, 128) } : {}),
+    ...(cleanRev ? { rev: cleanRev } : {}),
+  });
+}
+
+function sanitizeStayForCloud(h: HolidayStay): Record<string, unknown> {
+  return stripUndefined({
+    id: String(h.id || '').slice(0, 128),
+    ref: String(h.ref || 'HOL-001').trim().slice(0, 40) || 'HOL-001',
+    name: String(h.name || 'Guest').trim().slice(0, 140) || 'Guest',
+    phone: String(h.phone || '').slice(0, 40),
+    ...(typeof h.idt === 'string' ? { idt: h.idt.slice(0, 60) } : {}),
+    ...(typeof h.idn === 'string' ? { idn: h.idn.slice(0, 80) } : {}),
+    ...(typeof h.stayType === 'string' ? { stayType: h.stayType.slice(0, 60) } : {}),
+    ...(typeof h.charging === 'string' ? { charging: h.charging.slice(0, 40) } : {}),
+    arr: String(h.arr || '').slice(0, 20),
+    dep: String(h.dep || '').slice(0, 20),
+    room: String(h.room || '').slice(0, 128),
+    acc: nonNegNum(h.acc, 0),
+    depo: nonNegNum(h.depo, 0),
+    ...(typeof h.wr === 'string' ? { wr: h.wr.slice(0, 300) } : {}),
+    method: String(h.method || 'Cash').slice(0, 60),
+    ...(typeof h.out === 'string' ? { out: h.out.slice(0, 20) } : {}),
+    ...(typeof h.ded === 'number' && Number.isFinite(h.ded) && h.ded >= 0
+      ? { ded: h.ded }
+      : {}),
+    ...(typeof h.dedWhy === 'string' ? { dedWhy: h.dedWhy.slice(0, 300) } : {}),
+    ...(typeof h.refunded === 'number' && Number.isFinite(h.refunded) && h.refunded >= 0
+      ? { refunded: h.refunded }
+      : {}),
+    ...(typeof h.inspectionNote === 'string'
+      ? { inspectionNote: h.inspectionNote.slice(0, 500) }
+      : {}),
+  });
+}
+
+function sanitizeReconForCloud(r: ReconciliationRecord): Record<string, unknown> {
+  const disc = Number(r.discrepancy);
+  return stripUndefined({
+    id: String(r.id || '').slice(0, 128),
+    date: String(r.date || '').slice(0, 20),
+    periodLabel: String(r.periodLabel || '').slice(0, 120),
+    totalDebits: nonNegNum(r.totalDebits, 0),
+    totalCredits: nonNegNum(r.totalCredits, 0),
+    discrepancy: Number.isFinite(disc) ? disc : 0,
+    status: r.status === 'Discrepancy Found' ? 'Discrepancy Found' : 'Balanced',
+    signedBy: String(r.signedBy || 'Administrator').slice(0, 120),
+    ...(typeof r.notes === 'string' ? { notes: r.notes.slice(0, 1000) } : {}),
+  });
+}
+
+function sanitizeRequestForCloud(
+  r: ChangeRequest,
+  studentsById?: Map<string, Resident>
+): Record<string, unknown> {
+  const enriched = studentsById ? enrichOwner(r, studentsById) : r;
+  const st =
+    enriched.st === 'Done' || enriched.st === 'Declined' ? enriched.st : 'Open';
+  return stripUndefined({
+    id: String(enriched.id || '').slice(0, 128),
+    sid: String(enriched.sid || '').slice(0, 128),
+    ...(enriched.ownerUid ? { ownerUid: String(enriched.ownerUid).slice(0, 128) } : {}),
+    ...(enriched.ownerEmail
+      ? { ownerEmail: String(enriched.ownerEmail).toLowerCase().slice(0, 200) }
+      : {}),
+    sec: String(enriched.sec || 'General').trim().slice(0, 80) || 'General',
+    text: String(enriched.text || 'Update request').trim().slice(0, 1000) || 'Update request',
+    date: String(enriched.date || '').slice(0, 20),
+    st,
+    ...(typeof enriched.note === 'string' ? { note: enriched.note.slice(0, 500) } : {}),
+  });
+}
+
+function sanitizeAppForCloud(a: ApplicationRecord): Record<string, unknown> {
+  return stripUndefined({
+    id: String(a.id || '').slice(0, 128),
+    name: String(a.name || 'Applicant').trim().slice(0, 140) || 'Applicant',
+    phone: String(a.phone || '').slice(0, 40),
+    ...(typeof a.email === 'string' ? { email: a.email.toLowerCase().slice(0, 200) } : {}),
+    cat: a.cat === 'Non-student resident' ? 'Non-student resident' : 'Student',
+    ...(typeof a.notes === 'string' ? { notes: a.notes.slice(0, 1000) } : {}),
+    date: String(a.date || '').slice(0, 20),
+    st: String(a.st || 'New').slice(0, 60),
+    ...(typeof a.reason === 'string' ? { reason: a.reason.slice(0, 400) } : {}),
+    ...(typeof a.referralCode === 'string' && a.referralCode.trim()
+      ? { referralCode: a.referralCode.trim().toUpperCase().slice(0, 24) }
+      : {}),
+    ...(typeof a.referredBySid === 'string' && a.referredBySid.trim()
+      ? { referredBySid: a.referredBySid.trim().slice(0, 128) }
+      : {}),
+    ...(typeof a.referredByName === 'string' && a.referredByName.trim()
+      ? { referredByName: a.referredByName.trim().slice(0, 120) }
+      : {}),
+    ...(a.roomPref === 'Single' ||
+    a.roomPref === 'Shared' ||
+    a.roomPref === 'Monthly' ||
+    a.roomPref === 'Waitlist'
+      ? { roomPref: a.roomPref }
+      : {}),
+    ...(typeof a.moveInTerm === 'string' && a.moveInTerm.trim()
+      ? { moveInTerm: a.moveInTerm.trim().slice(0, 80) }
+      : {}),
+    ...(a.source === 'admin' || a.source === 'showcase' ? { source: a.source } : {}),
+  });
+}
+
+function sanitizeGreetingForCloud(g: GreetingMessage): Record<string, unknown> {
+  const validPeriod =
+    g.period === 'morning' || g.period === 'afternoon' || g.period === 'evening'
+      ? g.period
+      : 'any';
+  const validTarget =
+    g.targetGroup === 'all' ||
+    g.targetGroup === 'undergraduate' ||
+    g.targetGroup === 'postgraduate' ||
+    g.targetGroup === 'staff'
+      ? g.targetGroup
+      : undefined;
+  return stripUndefined({
+    id: String(g.id || '').slice(0, 128),
+    text: String(g.text || 'Welcome').trim().slice(0, 600) || 'Welcome',
+    category: String(g.category || 'Daily').trim().slice(0, 60) || 'Daily',
+    language: String(g.language || 'English').trim().slice(0, 40) || 'English',
+    period: validPeriod,
+    ...(typeof g.academicYear === 'number' &&
+    Number.isFinite(g.academicYear) &&
+    g.academicYear >= 0
+      ? { academicYear: g.academicYear }
+      : {}),
+    ...(validTarget ? { targetGroup: validTarget } : {}),
+    ...(typeof g.attribution === 'string' ? { attribution: g.attribution.slice(0, 160) } : {}),
+    enabled: Boolean(g.enabled),
+    ...(typeof g.isCampaign === 'boolean' ? { isCampaign: g.isCampaign } : {}),
+    ...(typeof g.scheduledStart === 'string'
+      ? { scheduledStart: g.scheduledStart.slice(0, 20) }
+      : {}),
+    ...(typeof g.scheduledEnd === 'string'
+      ? { scheduledEnd: g.scheduledEnd.slice(0, 20) }
+      : {}),
+    ...(typeof g.custom === 'boolean' ? { custom: g.custom } : {}),
+  });
+}
+
+function sanitizeConsumableForCloud(c: ConsumableItem): Record<string, unknown> {
+  return stripUndefined({
+    id: String(c.id || '').slice(0, 128),
+    name: String(c.name || 'Item').trim().slice(0, 120) || 'Item',
+    category: String(c.category || 'Supplies').trim().slice(0, 80) || 'Supplies',
+    unit: String(c.unit || 'units').trim().slice(0, 40) || 'units',
+    openingStock: nonNegNum(c.openingStock, 0),
+    currentStock: nonNegNum(c.currentStock, 0),
+    reorderThreshold: nonNegNum(c.reorderThreshold, 0),
+    updatedAt: String(c.updatedAt || new Date().toISOString()).slice(0, 40),
+  });
+}
+
+function sanitizeStockMovementForCloud(sm: StockMovement): Record<string, unknown> {
+  const validType =
+    sm.type === 'Purchase' ||
+    sm.type === 'Received' ||
+    sm.type === 'Issued' ||
+    sm.type === 'Adjustment'
+      ? sm.type
+      : 'Adjustment';
+  const delta = Number(sm.qtyDelta);
+  return stripUndefined({
+    id: String(sm.id || '').slice(0, 128),
+    consumableId: String(sm.consumableId || '').slice(0, 128),
+    itemName: String(sm.itemName || 'Item').trim().slice(0, 120) || 'Item',
+    date: String(sm.date || '').slice(0, 20),
+    type: validType,
+    qtyDelta: Number.isFinite(delta) ? delta : 0,
+    balanceAfter: nonNegNum(sm.balanceAfter, 0),
+    note: String(sm.note || '').slice(0, 400),
+    recordedBy: String(sm.recordedBy || 'Administrator').slice(0, 80),
+  });
+}
+
+function sanitizeMaintenanceTaskForCloud(
+  m: MaintenanceTask,
+  studentsById?: Map<string, Resident>
+): Record<string, unknown> {
+  const enriched = m.sid && studentsById ? enrichOwner({ ...m, sid: m.sid }, studentsById) : m;
+  const validPriority =
+    enriched.priority === 'Low' ||
+    enriched.priority === 'Medium' ||
+    enriched.priority === 'High' ||
+    enriched.priority === 'Urgent'
+      ? enriched.priority
+      : 'Medium';
+  const validStatus =
+    enriched.status === 'Open' ||
+    enriched.status === 'In Progress' ||
+    enriched.status === 'Completed' ||
+    enriched.status === 'Deferred'
+      ? enriched.status
+      : 'Open';
+  return stripUndefined({
+    id: String(enriched.id || '').slice(0, 128),
+    title: String(enriched.title || 'Maintenance').trim().slice(0, 160) || 'Maintenance',
+    category: String(enriched.category || 'General').trim().slice(0, 80) || 'General',
+    ...(enriched.roomId ? { roomId: String(enriched.roomId).slice(0, 128) } : {}),
+    ...(enriched.sid ? { sid: String(enriched.sid).slice(0, 128) } : {}),
+    ...(enriched.ownerUid ? { ownerUid: String(enriched.ownerUid).slice(0, 128) } : {}),
+    ...(enriched.ownerEmail
+      ? { ownerEmail: String(enriched.ownerEmail).toLowerCase().slice(0, 200) }
+      : {}),
+    reportedBy: enriched.reportedBy === 'resident' ? 'resident' : 'admin',
+    priority: validPriority,
+    status: validStatus,
+    description:
+      String(enriched.description || 'Maintenance issue').trim().slice(0, 1000) ||
+      'Maintenance issue',
+    ...(typeof enriched.resolutionNote === 'string'
+      ? { resolutionNote: enriched.resolutionNote.slice(0, 600) }
+      : {}),
+    ...(typeof enriched.wearAndTear === 'boolean' ? { wearAndTear: enriched.wearAndTear } : {}),
+    ...(enriched.inspectionId
+      ? { inspectionId: String(enriched.inspectionId).slice(0, 128) }
+      : {}),
+    createdAt: String(enriched.createdAt || new Date().toISOString()).slice(0, 40),
+    updatedAt: String(enriched.updatedAt || new Date().toISOString()).slice(0, 40),
+  });
+}
+
+function sanitizeHostelEventForCloud(ev: HostelEvent): Record<string, unknown> {
+  return stripUndefined({
+    id: String(ev.id || '').slice(0, 128),
+    title: String(ev.title || 'Event').trim().slice(0, 180) || 'Event',
+    category: String(ev.category || 'Other').trim().slice(0, 60) || 'Other',
+    date: String(ev.date || '').slice(0, 20),
+    ...(typeof ev.endDate === 'string' ? { endDate: ev.endDate.slice(0, 20) } : {}),
+    ...(typeof ev.startTime === 'string' ? { startTime: ev.startTime.slice(0, 16) } : {}),
+    ...(typeof ev.endTime === 'string' ? { endTime: ev.endTime.slice(0, 16) } : {}),
+    ...(typeof ev.location === 'string' ? { location: ev.location.slice(0, 120) } : {}),
+    ...(typeof ev.description === 'string' ? { description: ev.description.slice(0, 1000) } : {}),
+    ...(typeof ev.academicYear === 'number' &&
+    Number.isFinite(ev.academicYear) &&
+    ev.academicYear >= 0
+      ? { academicYear: ev.academicYear }
+      : {}),
+    createdBy: String(ev.createdBy || 'Administrator').slice(0, 80),
+    updatedAt: String(ev.updatedAt || new Date().toISOString()).slice(0, 40),
+  });
+}
+
+function sanitizeNotificationForCloud(
+  n: AppNotification,
+  studentsById?: Map<string, Resident>
+): Record<string, unknown> {
+  const enriched =
+    n.recipientRole === 'resident' && n.sid && studentsById
+      ? enrichOwner({ ...n, sid: n.sid }, studentsById)
+      : n;
+  return stripUndefined({
+    id: String(enriched.id || '').slice(0, 128),
+    recipientRole: enriched.recipientRole === 'resident' ? 'resident' : 'admin',
+    ...(enriched.sid ? { sid: String(enriched.sid).slice(0, 128) } : {}),
+    ...(enriched.ownerUid ? { ownerUid: String(enriched.ownerUid).slice(0, 128) } : {}),
+    ...(enriched.ownerEmail
+      ? { ownerEmail: String(enriched.ownerEmail).toLowerCase().slice(0, 200) }
+      : {}),
+    title: String(enriched.title || 'Notification').trim().slice(0, 200) || 'Notification',
+    body: String(enriched.body ?? '').slice(0, 600),
+    category: String(enriched.category || 'System').trim().slice(0, 40) || 'System',
+    ...(enriched.linkTab ? { linkTab: String(enriched.linkTab).slice(0, 40) } : {}),
+    read: Boolean(enriched.read),
+    createdAt: String(enriched.createdAt || new Date().toISOString()).slice(0, 40),
+    dedupeKey: String(enriched.dedupeKey || enriched.id || 'notif').slice(0, 180) || 'notif',
+  });
+}
+
+function sanitizePortalMessageForCloud(
+  m: PortalMessage,
+  studentsById?: Map<string, Resident>
+): Record<string, unknown> {
+  const isBroadcast = m.recipientRole === 'all_residents';
+  const enriched =
+    !isBroadcast && m.sid && studentsById
+      ? enrichOwner({ ...m, sid: m.sid }, studentsById)
+      : m;
+  const validSenderRole = m.senderRole === 'resident' ? 'resident' : 'admin';
+  const validRecipientRole =
+    m.recipientRole === 'admin' || m.recipientRole === 'all_residents'
+      ? m.recipientRole
+      : 'resident';
+  const validKind =
+    m.kind === 'update' || m.kind === 'announcement' ? m.kind : 'message';
+  const cleanThreadId =
+    String(m.threadId || m.id || 'thread_general')
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 128) || 'thread_general';
+  return stripUndefined({
+    id: String(m.id || '').slice(0, 128),
+    threadId: cleanThreadId,
+    senderRole: validSenderRole,
+    senderName: String(m.senderName || (validSenderRole === 'admin' ? 'Administrator' : 'Resident'))
+      .trim()
+      .slice(0, 140) || 'Administrator',
+    ...(m.senderSid ? { senderSid: String(m.senderSid).slice(0, 32) } : {}),
+    ...(m.senderUid ? { senderUid: String(m.senderUid).slice(0, 128) } : {}),
+    recipientRole: validRecipientRole,
+    ...(!isBroadcast && enriched.sid ? { sid: String(enriched.sid).slice(0, 128) } : {}),
+    ...(!isBroadcast && enriched.ownerUid
+      ? { ownerUid: String(enriched.ownerUid).slice(0, 128) }
+      : {}),
+    ...(!isBroadcast && enriched.ownerEmail
+      ? { ownerEmail: String(enriched.ownerEmail).toLowerCase().slice(0, 200) }
+      : {}),
+    kind: validKind,
+    ...(m.topic ? { topic: String(m.topic).trim().slice(0, 60) } : {}),
+    subject: String(m.subject || 'Message').trim().slice(0, 180) || 'Message',
+    body: String(m.body || '').trim().slice(0, 2000) || '(No content)',
+    readByAdmin: Boolean(m.readByAdmin),
+    readByResident: Boolean(m.readByResident),
+    createdAt: String(m.createdAt || new Date().toISOString()).slice(0, 40),
+  });
+}
+
+function sanitizePlannerItemForCloud(
+  item: PlannerItem,
+  fallbackUid?: string,
+  fallbackEmail?: string
+): Record<string, unknown> {
+  const validKind =
+    item.kind === 'Note' ||
+    item.kind === 'To-Do' ||
+    item.kind === 'Assignment' ||
+    item.kind === 'Exam' ||
+    item.kind === 'Study Schedule' ||
+    item.kind === 'Personal Reminder'
+      ? item.kind
+      : 'To-Do';
+  const validRecurring =
+    item.recurring === 'daily' || item.recurring === 'weekly' || item.recurring === 'monthly'
+      ? item.recurring
+      : 'none';
+  const ownerUid = String(item.ownerUid || fallbackUid || '').slice(0, 128);
+  const ownerEmail = item.ownerEmail
+    ? String(item.ownerEmail).toLowerCase().slice(0, 200)
+    : fallbackEmail
+      ? fallbackEmail.toLowerCase().slice(0, 200)
+      : undefined;
+  return stripUndefined({
+    id: String(item.id || '').slice(0, 128),
+    ownerUid,
+    ...(ownerEmail ? { ownerEmail } : {}),
+    sid: String(item.sid || '').slice(0, 128),
+    kind: validKind,
+    title: String(item.title || 'Planner item').trim().slice(0, 200) || 'Planner item',
+    ...(typeof item.details === 'string' ? { details: item.details.slice(0, 2000) } : {}),
+    date: String(item.date || '').slice(0, 20),
+    ...(typeof item.time === 'string' ? { time: item.time.slice(0, 16) } : {}),
+    recurring: validRecurring,
+    completed: Boolean(item.completed),
+    reminderEnabled: Boolean(item.reminderEnabled),
+    createdAt: String(item.createdAt || new Date().toISOString()).slice(0, 40),
+    updatedAt: String(item.updatedAt || new Date().toISOString()).slice(0, 40),
+  });
+}
+
 function sanitizeSlideForCloud(s: BannerSlide): Record<string, unknown> {
   const image = String(s.image || '').trim();
   const safeImage = image.length <= 120000 ? image : image.slice(0, 120000);
@@ -1129,6 +1720,7 @@ function labelForEntity(path: string, docId: string, data?: Record<string, unkno
   if (path === 'maintenanceTasks') return `Maintenance: ${String(data?.title || docId)}`;
   if (path === 'hostelEvents') return `Official event: ${String(data?.title || docId)}`;
   if (path === 'notifications') return `Notification: ${String(data?.title || docId)}`;
+  if (path === 'portalMessages') return `Inbox message: ${String(data?.subject || docId)}`;
   if (path === 'plannerItems') return `Planner item: ${String(data?.title || docId)}`;
   if (path === 'awardCategories') return `Award category: ${String(data?.title || docId)}`;
   if (path === 'awardNominees') return `Award nominee: ${String(data?.name || docId)}`;
@@ -1212,11 +1804,17 @@ function updateBaselineFromPull(
     (state.notifications || [])
       .filter((n) => n.recipientRole === 'admin')
       .forEach((n) => put('notifications', n.id, { ...n }));
+    (state.portalMessages || []).forEach((m) =>
+      put('portalMessages', m.id, sanitizePortalMessageForCloud(m))
+    );
   } else {
     const email = (user.email || '').toLowerCase();
     (state.notifications || [])
       .filter((n) => n.recipientRole === 'resident')
       .forEach((n) => put('notifications', n.id, { ...n }));
+    (state.portalMessages || [])
+      .filter((m) => m.recipientRole !== 'all_residents')
+      .forEach((m) => put('portalMessages', m.id, sanitizePortalMessageForCloud(m)));
     (state.plannerItems || [])
       .filter((p) => p.ownerUid === user.uid)
       .forEach((p) => put('plannerItems', p.id, { ...p }));
@@ -1337,12 +1935,19 @@ async function pullCloudStateInternal(
     // Fallback gracefully to local nominees if offline
   }
 
-  let awardWinnersList: AwardWinner[] = localState.awardWinners || [];
-  try {
-    const winSnap = await getDocs(query(collection(db, 'awardWinners'), limit(120)));
-    awardWinnersList = winSnap.docs.map((d) => d.data() as AwardWinner);
-  } catch {
-    // Fallback gracefully to local winners if offline
+  const winnersReleased = Boolean(cfgDoc && cfgDoc.winnersPublished === true);
+  let awardWinnersList: AwardWinner[] = isAdmin
+    ? localState.awardWinners || []
+    : winnersReleased
+      ? localState.awardWinners || []
+      : [];
+  if (isAdmin || winnersReleased) {
+    try {
+      const winSnap = await getDocs(query(collection(db, 'awardWinners'), limit(120)));
+      awardWinnersList = winSnap.docs.map((d) => d.data() as AwardWinner);
+    } catch {
+      // Fallback gracefully to local winners if offline
+    }
   }
 
   let slidesList: BannerSlide[] = localState.slides || [];
@@ -1473,6 +2078,24 @@ async function pullCloudStateInternal(
       }
     };
 
+    const loadResidentPortalMessages = async (): Promise<PortalMessage[]> => {
+      try {
+        const owned = await loadOwned<PortalMessage>('portalMessages');
+        const qBroadcast = query(
+          collection(db, 'portalMessages'),
+          where('recipientRole', '==', 'all_residents'),
+          limit(150)
+        );
+        const bSnap = await getDocs(qBroadcast);
+        const m = new Map<string, PortalMessage>();
+        owned.forEach((msg) => m.set(msg.id, msg));
+        bSnap.docs.forEach((d) => m.set(d.id, d.data() as PortalMessage));
+        return Array.from(m.values());
+      } catch {
+        return localState.portalMessages || [];
+      }
+    };
+
     const [
       pays,
       pendRemote,
@@ -1481,6 +2104,7 @@ async function pullCloudStateInternal(
       inspRemote,
       maintRemote,
       notifRemote,
+      portalMsgsRemote,
       plannerRemote,
       votesRemote,
       reviewsRemote,
@@ -1497,6 +2121,7 @@ async function pullCloudStateInternal(
         () => localState.maintenanceTasks || []
       ),
       loadResidentNotifications(),
+      loadResidentPortalMessages(),
       loadStrictlyUid<PlannerItem>('plannerItems'),
       loadOwnVotes(),
       loadOwned<ServiceReview>('serviceReviews').catch(
@@ -1536,6 +2161,12 @@ async function pullCloudStateInternal(
     (localState.notifications || []).forEach((n) => {
       if (n.recipientRole === 'resident' && pendingKeys.has(docBaselineKey('notifications', n.id))) {
         notifMap.set(n.id, n);
+      }
+    });
+    const portalMsgMap = new Map(portalMsgsRemote.map((m) => [m.id, m]));
+    (localState.portalMessages || []).forEach((m) => {
+      if (pendingKeys.has(docBaselineKey('portalMessages', m.id))) {
+        portalMsgMap.set(m.id, m);
       }
     });
     const plannerMap = new Map(plannerRemote.map((p) => [p.id, p]));
@@ -1597,6 +2228,7 @@ async function pullCloudStateInternal(
       maintenanceTasks: Array.from(maintMap.values()),
       hostelEvents,
       notifications: Array.from(notifMap.values()),
+      portalMessages: Array.from(portalMsgMap.values()),
       plannerItems: Array.from(plannerMap.values()),
       awardCategories: awardCategoriesList,
       awardNominees: awardNomineesList,
@@ -1647,21 +2279,22 @@ async function pullCloudStateInternal(
     awardVotesRemote,
     serviceReviewsRemote,
     adminNotifications,
+    portalMessagesRemote,
     metaSnap,
     secSnap,
   ] = await Promise.all([
-    loadAll<Resident>('residents', 500),
-    loadAll<Payment>('payments', 500),
-    loadAll<PendingPayment>('pendingPayments', 200),
-    loadAll<DamageCharge>('damages', 300),
-    loadAll<Expense>('expenses', 300),
-    loadAll<HolidayStay>('stays', 200),
-    loadAll<JournalEntry>('journal', 500),
-    loadAll<ReconciliationRecord>('reconciliations', 100),
-    loadAll<ChangeRequest>('requests', 200),
-    loadAll<ApplicationRecord>('applications', 200),
-    loadAll<RegistrationRequest>('registrations', 200),
-    loadAll<AuditLogEntry & { id?: string }>('auditLog', 300),
+    loadAll<Resident>('residents', 10000),
+    loadAll<Payment>('payments', 10000),
+    loadAll<PendingPayment>('pendingPayments', 5000),
+    loadAll<DamageCharge>('damages', 5000),
+    loadAll<Expense>('expenses', 5000),
+    loadAll<HolidayStay>('stays', 5000),
+    loadAll<JournalEntry>('journal', 10000),
+    loadAll<ReconciliationRecord>('reconciliations', 1000),
+    loadAll<ChangeRequest>('requests', 5000),
+    loadAll<ApplicationRecord>('applications', 5000),
+    loadAll<RegistrationRequest>('registrations', 5000),
+    loadAll<AuditLogEntry & { id?: string }>('auditLog', 5000),
     loadAll<InventoryInspection>('inventoryInspections', 300).catch(
       () => localState.inventoryInspections || []
     ),
@@ -1688,6 +2321,9 @@ async function pullCloudStateInternal(
       .catch(() =>
         (localState.notifications || []).filter((n) => n.recipientRole === 'admin')
       ),
+    loadAll<PortalMessage>('portalMessages', 500).catch(
+      () => localState.portalMessages || []
+    ),
     getDoc(doc(db, 'meta', 'state')).catch((err) =>
       handleFirestoreError(err, OperationType.GET, 'meta/state')
     ),
@@ -1864,6 +2500,11 @@ async function pullCloudStateInternal(
       adminNotifications,
       (localState.notifications || []).filter((n) => n.recipientRole === 'admin')
     ),
+    portalMessages: mergePendingCollection(
+      'portalMessages',
+      portalMessagesRemote,
+      localState.portalMessages || []
+    ),
     // NOTE: Admins NEVER pull or overwrite private resident plannerItems (§32)
     plannerItems: [],
     security: cloudSec,
@@ -1983,15 +2624,7 @@ export async function pushFullCloudState(
     );
     if (state.security) {
       ops.push(
-        makeOp(
-          'set',
-          'security',
-          user.uid,
-          stripUndefined({
-            ...state.security,
-            updatedAt: now,
-          })
-        )
+        makeOp('set', 'security', user.uid, sanitizeSecurityForCloud(state.security, now))
       );
     }
   }
@@ -2002,7 +2635,7 @@ export async function pushFullCloudState(
   // never calls `set()` on an existing document blocked by `allow update: if false`.
   const fetchExistingIds = async (col: string): Promise<Set<string>> => {
     try {
-      const snap = await getDocs(query(collection(db, col), limit(500)));
+      const snap = await getDocs(query(collection(db, col), limit(10000)));
       return new Set(snap.docs.map((d) => d.id));
     } catch {
       return new Set();
@@ -2029,7 +2662,7 @@ export async function pushFullCloudState(
     fetchExistingIds('stockMovements'),
   ]);
 
-  state.rooms.forEach((r) => ops.push(makeOp('set', 'rooms', r.id, stripUndefined({ ...r }))));
+  state.rooms.forEach((r) => ops.push(makeOp('set', 'rooms', r.id, sanitizeRoomForCloud(r))));
   state.students.forEach((s) =>
     ops.push(makeOp('set', 'residents', s.id, sanitizeResidentForCloud(s)))
   );
@@ -2045,15 +2678,15 @@ export async function pushFullCloudState(
   );
   state.dmg.forEach((d) => {
     if (!existingDamageIds.has(d.id)) {
-      ops.push(makeOp('set', 'damages', d.id, stripUndefined({ ...enrichOwner(d, studentsById) })));
+      ops.push(makeOp('set', 'damages', d.id, sanitizeDamageForCloud(d, studentsById)));
     }
   });
   state.exp.forEach((e) => {
     if (!existingExpenseIds.has(e.id)) {
-      ops.push(makeOp('set', 'expenses', e.id, stripUndefined({ ...e })));
+      ops.push(makeOp('set', 'expenses', e.id, sanitizeExpenseForCloud(e)));
     }
   });
-  state.stays.forEach((h) => ops.push(makeOp('set', 'stays', h.id, stripUndefined({ ...h }))));
+  state.stays.forEach((h) => ops.push(makeOp('set', 'stays', h.id, sanitizeStayForCloud(h))));
   state.journal.forEach((j) => {
     if (!existingJournalIds.has(j.id)) {
       ops.push(makeOp('set', 'journal', j.id, sanitizeJournalForCloud(j)));
@@ -2061,20 +2694,20 @@ export async function pushFullCloudState(
   });
   state.reconciliations.forEach((r) => {
     if (!existingReconIds.has(r.id)) {
-      ops.push(makeOp('set', 'reconciliations', r.id, stripUndefined({ ...r })));
+      ops.push(makeOp('set', 'reconciliations', r.id, sanitizeReconForCloud(r)));
     }
   });
   state.req.forEach((r) =>
-    ops.push(makeOp('set', 'requests', r.id, stripUndefined({ ...enrichOwner(r, studentsById) })))
+    ops.push(makeOp('set', 'requests', r.id, sanitizeRequestForCloud(r, studentsById)))
   );
   state.apps.forEach((a) =>
-    ops.push(makeOp('set', 'applications', a.id, stripUndefined({ ...a })))
+    ops.push(makeOp('set', 'applications', a.id, sanitizeAppForCloud(a)))
   );
   state.regs.forEach((r) =>
     ops.push(makeOp('set', 'registrations', r.id, sanitizeRegForCloud(r)))
   );
   (state.greetings || []).forEach((g) =>
-    ops.push(makeOp('set', 'greetings', g.id, stripUndefined({ ...g })))
+    ops.push(makeOp('set', 'greetings', g.id, sanitizeGreetingForCloud(g)))
   );
   (state.inventoryTemplates || []).forEach((t) =>
     ops.push(makeOp('set', 'inventoryTemplates', t.id, sanitizeTemplateForCloud(t)))
@@ -2088,11 +2721,11 @@ export async function pushFullCloudState(
     ops.push(makeOp('set', 'assets', a.id, sanitizeAssetForCloud(a)))
   );
   (state.consumables || []).forEach((c) =>
-    ops.push(makeOp('set', 'consumables', c.id, stripUndefined({ ...c })))
+    ops.push(makeOp('set', 'consumables', c.id, sanitizeConsumableForCloud(c)))
   );
   (state.stockMovements || []).forEach((sm) => {
     if (!existingStockMovementIds.has(sm.id)) {
-      ops.push(makeOp('set', 'stockMovements', sm.id, stripUndefined({ ...sm })));
+      ops.push(makeOp('set', 'stockMovements', sm.id, sanitizeStockMovementForCloud(sm)));
     }
   });
   (state.maintenanceTasks || []).forEach((m) =>
@@ -2101,14 +2734,12 @@ export async function pushFullCloudState(
         'set',
         'maintenanceTasks',
         m.id,
-        stripUndefined({
-          ...(m.sid ? enrichOwner({ ...m, sid: m.sid }, studentsById) : m),
-        })
+        sanitizeMaintenanceTaskForCloud(m, studentsById)
       )
     )
   );
   (state.hostelEvents || []).forEach((ev) =>
-    ops.push(makeOp('set', 'hostelEvents', ev.id, stripUndefined({ ...ev })))
+    ops.push(makeOp('set', 'hostelEvents', ev.id, sanitizeHostelEventForCloud(ev)))
   );
   (state.awardCategories || []).forEach((c) =>
     ops.push(makeOp('set', 'awardCategories', c.id, sanitizeAwardCategoryForCloud(c)))
@@ -2131,12 +2762,15 @@ export async function pushFullCloudState(
   (state.notifications || [])
     .filter((n) => !existingNotifIds.has(n.id))
     .forEach((n) => {
-      const payload =
-        n.recipientRole === 'resident' && n.sid
-          ? enrichOwner({ ...n, sid: n.sid }, studentsById)
-          : n;
-      ops.push(makeOp('set', 'notifications', n.id, stripUndefined({ ...payload })));
+      ops.push(
+        makeOp('set', 'notifications', n.id, sanitizeNotificationForCloud(n, studentsById))
+      );
     });
+  (state.portalMessages || []).forEach((m) =>
+    ops.push(
+      makeOp('set', 'portalMessages', m.id, sanitizePortalMessageForCloud(m, studentsById))
+    )
+  );
 
   const logOffset = Math.max(0, state.log.length - 150);
   state.log.slice(-150).forEach((entry, i) => {
@@ -2231,6 +2865,9 @@ const CONFIG_ALLOWED_KEYS = new Set([
   'planTimeframes',
   'awardsEnabled',
   'awardsTitle',
+  'awardsWelcomeMessage',
+  'awardsDeadline',
+  'winnersPublished',
   'serviceReviewsEnabled',
   'serviceReviewsTitle',
   'semesterStatus',
@@ -2241,6 +2878,11 @@ const CONFIG_ALLOWED_KEYS = new Set([
   'rentalAdjustmentNotice',
   'academicYearLabel',
   'semesterNumberInYear',
+  'visitorCurfewTime',
+  'visitorMaxDurationHours',
+  'securityModeEnabled',
+  'backupReminderDays',
+  'lastBackupDate',
   'updatedAt',
 ]);
 
@@ -2274,11 +2916,15 @@ function describeConfigRuleViolations(data: Record<string, unknown>): string {
     honoursNickname: 60,
     bibleTranslation: 32,
     awardsTitle: 120,
+    awardsWelcomeMessage: 600,
+    awardsDeadline: 32,
     serviceReviewsTitle: 120,
     holidayActivatedAt: 20,
     holidayNotice: 300,
     rentalAdjustmentNotice: 600,
     academicYearLabel: 32,
+    visitorCurfewTime: 10,
+    lastBackupDate: 24,
     updatedAt: 40,
   };
   for (const [k, max] of Object.entries(strMax)) {
@@ -2307,6 +2953,8 @@ function describeConfigRuleViolations(data: Record<string, unknown>): string {
     'semesterNumberInYear',
     'reservationGraceDays',
     'reservationFeeAmount',
+    'visitorMaxDurationHours',
+    'backupReminderDays',
   ]) {
     if (k in data) {
       const v = data[k];
@@ -2315,6 +2963,82 @@ function describeConfigRuleViolations(data: Record<string, unknown>): string {
   }
   if (typeof data.termsV !== 'number' || !Number.isFinite(data.termsV) || data.termsV < 1) {
     issues.push('num:termsV');
+  }
+  for (const k of [
+    'welcomeCampaignEnabled',
+    'awardsEnabled',
+    'serviceReviewsEnabled',
+    'securityModeEnabled',
+  ]) {
+    if (k in data && typeof data[k] !== 'boolean') issues.push(`bool:${k}`);
+  }
+  if (
+    'greetingFrequency' in data &&
+    data.greetingFrequency !== 'every_login' &&
+    data.greetingFrequency !== 'once_per_day' &&
+    data.greetingFrequency !== 'off'
+  ) {
+    issues.push(`enum:greetingFrequency=${String(data.greetingFrequency)}`);
+  }
+  if (
+    'cohortTagMode' in data &&
+    data.cohortTagMode !== 'auto' &&
+    data.cohortTagMode !== 'always' &&
+    data.cohortTagMode !== 'off'
+  ) {
+    issues.push(`enum:cohortTagMode=${String(data.cohortTagMode)}`);
+  }
+  if (
+    'semesterStatus' in data &&
+    data.semesterStatus !== 'active' &&
+    data.semesterStatus !== 'holiday'
+  ) {
+    issues.push(`enum:semesterStatus=${String(data.semesterStatus)}`);
+  }
+  if (
+    'semesterNumberInYear' in data &&
+    data.semesterNumberInYear !== 1 &&
+    data.semesterNumberInYear !== 2
+  ) {
+    issues.push(`enum:semesterNumberInYear=${String(data.semesterNumberInYear)}`);
+  }
+  const strLists: Array<[string, number, number]> = [
+    ['paymentMethods', 20, 60],
+    ['expenseCategories', 30, 80],
+    ['disabledGreetingIds', 300, 128],
+  ];
+  for (const [k, maxLen, maxItemLen] of strLists) {
+    if (k in data) {
+      const arr = data[k];
+      if (!Array.isArray(arr)) issues.push(`list:${k}`);
+      else if (arr.length > maxLen) issues.push(`listlen:${k}=${arr.length}`);
+      else if (
+        arr.length > 0 &&
+        (typeof arr[0] !== 'string' || arr[0].length > maxItemLen)
+      ) {
+        issues.push(`listitem:${k}`);
+      }
+    }
+  }
+  if ('customSettings' in data) {
+    const arr = data.customSettings;
+    if (!Array.isArray(arr)) issues.push('list:customSettings');
+    else if (arr.length > 30) issues.push(`listlen:customSettings=${arr.length}`);
+    else if (arr.length > 0 && (!arr[0] || typeof arr[0] !== 'object')) {
+      issues.push('listitem:customSettings');
+    }
+  }
+  if ('adminTheme' in data) {
+    const t = data.adminTheme as Record<string, unknown> | null;
+    if (!t || typeof t !== 'object' || Array.isArray(t)) issues.push('map:adminTheme');
+  }
+  if ('cohortNames' in data) {
+    const cn = data.cohortNames as Record<string, unknown> | null;
+    if (!cn || typeof cn !== 'object' || Array.isArray(cn)) issues.push('map:cohortNames');
+  }
+  if ('planTimeframes' in data) {
+    const tf = data.planTimeframes as Record<string, unknown> | null;
+    if (!tf || typeof tf !== 'object' || Array.isArray(tf)) issues.push('map:planTimeframes');
   }
   return issues.length > 0 ? issues.join(',') : `schema-ok;keys=${Object.keys(data).length}`;
 }
@@ -2331,6 +3055,16 @@ function isPermissionDeniedError(err: unknown): boolean {
     msg.includes('missing or insufficient permissions')
   );
 }
+
+const CREATE_ONLY_RECOVERY_PATHS = new Set([
+  'auditLog',
+  'reconciliations',
+  'stockMovements',
+  'payments',
+  'damages',
+  'expenses',
+  'journal',
+]);
 
 async function commitSingleOpWithDiagnostics(op: SyncOp): Promise<void> {
   const ref = doc(db, op.path, op.docId);
@@ -2369,8 +3103,15 @@ async function commitSingleOpWithDiagnostics(op: SyncOp): Promise<void> {
   }
 }
 
-async function commitRawBatches(ops: SyncOp[]): Promise<void> {
-  if (ops.length === 0) return;
+async function commitRawBatchesTracked(ops: SyncOp[]): Promise<{
+  committedOps: SyncOp[];
+  alreadySyncedIds: Set<string>;
+  error?: unknown;
+}> {
+  const committedOps: SyncOp[] = [];
+  const alreadySyncedIds = new Set<string>();
+  if (ops.length === 0) return { committedOps, alreadySyncedIds };
+
   const CHUNK = 400;
   for (let i = 0; i < ops.length; i += CHUNK) {
     const batch = writeBatch(db);
@@ -2387,16 +3128,40 @@ async function commitRawBatches(ops: SyncOp[]): Promise<void> {
     }
     try {
       await batch.commit();
-    } catch (err) {
-      if (slice.length > 1) {
-        for (const op of slice) {
+      committedOps.push(...slice);
+    } catch {
+      for (const op of slice) {
+        try {
           await commitSingleOpWithDiagnostics(op);
+          committedOps.push(op);
+        } catch (opErr) {
+          // If an immutable/create-only ledger doc is already in Firestore, treat as synced
+          if (
+            op.type === 'set' &&
+            CREATE_ONLY_RECOVERY_PATHS.has(op.path) &&
+            isPermissionDeniedError(opErr)
+          ) {
+            try {
+              const existingSnap = await getDoc(doc(db, op.path, op.docId));
+              if (existingSnap.exists()) {
+                alreadySyncedIds.add(op.id);
+                continue;
+              }
+            } catch {
+              // Fall through and return original error
+            }
+          }
+          return { committedOps, alreadySyncedIds, error: opErr };
         }
-      } else {
-        await commitSingleOpWithDiagnostics(slice[0]);
       }
     }
   }
+  return { committedOps, alreadySyncedIds };
+}
+
+async function commitRawBatches(ops: SyncOp[]): Promise<void> {
+  const res = await commitRawBatchesTracked(ops);
+  if (res.error) throw res.error;
 }
 
 export function buildCloudDiffOps(
@@ -2487,18 +3252,10 @@ export function buildCloudDiffOps(
       next.security &&
       !shallowJsonEq(prev.security, next.security)
     ) {
-      pushOp(
-        'set',
-        'security',
-        user.uid,
-        stripUndefined({
-          ...next.security,
-          updatedAt: now,
-        })
-      );
+      pushOp('set', 'security', user.uid, sanitizeSecurityForCloud(next.security, now));
     }
 
-    diffCollection('rooms', prev.rooms, next.rooms, (r) => stripUndefined({ ...r }), true);
+    diffCollection('rooms', prev.rooms, next.rooms, sanitizeRoomForCloud, true);
     diffCollection(
       'residents',
       prev.students,
@@ -2524,27 +3281,27 @@ export function buildCloudDiffOps(
       'damages',
       prev.dmg,
       next.dmg,
-      (d) => stripUndefined({ ...enrichOwner(d, studentsById) }),
+      (d) => sanitizeDamageForCloud(d, studentsById),
       false
     );
-    diffCollection('expenses', prev.exp, next.exp, (e) => stripUndefined({ ...e }), false);
-    diffCollection('stays', prev.stays, next.stays, (h) => stripUndefined({ ...h }), false);
-    diffCollection('journal', prev.journal, next.journal, (j) => sanitizeJournalForCloud(j), false);
+    diffCollection('expenses', prev.exp, next.exp, sanitizeExpenseForCloud, false);
+    diffCollection('stays', prev.stays, next.stays, sanitizeStayForCloud, false);
+    diffCollection('journal', prev.journal, next.journal, sanitizeJournalForCloud, false);
     diffCollection(
       'reconciliations',
       prev.reconciliations,
       next.reconciliations,
-      (r) => stripUndefined({ ...r }),
+      sanitizeReconForCloud,
       false
     );
     diffCollection(
       'requests',
       prev.req,
       next.req,
-      (r) => stripUndefined({ ...enrichOwner(r, studentsById) }),
+      (r) => sanitizeRequestForCloud(r, studentsById),
       false
     );
-    diffCollection('applications', prev.apps, next.apps, (a) => stripUndefined({ ...a }), true);
+    diffCollection('applications', prev.apps, next.apps, sanitizeAppForCloud, true);
     diffCollection(
       'registrations',
       prev.regs,
@@ -2556,14 +3313,14 @@ export function buildCloudDiffOps(
       'greetings',
       prev.greetings || [],
       next.greetings || [],
-      (g) => stripUndefined({ ...g }),
+      sanitizeGreetingForCloud,
       true
     );
     diffCollection(
       'inventoryTemplates',
       prev.inventoryTemplates || [],
       next.inventoryTemplates || [],
-      (t) => sanitizeTemplateForCloud(t),
+      sanitizeTemplateForCloud,
       true
     );
     diffCollection(
@@ -2577,38 +3334,35 @@ export function buildCloudDiffOps(
       'assets',
       prev.assets || [],
       next.assets || [],
-      (a) => sanitizeAssetForCloud(a),
+      sanitizeAssetForCloud,
       true
     );
     diffCollection(
       'consumables',
       prev.consumables || [],
       next.consumables || [],
-      (c) => stripUndefined({ ...c }),
+      sanitizeConsumableForCloud,
       true
     );
     diffCollection(
       'stockMovements',
       prev.stockMovements || [],
       next.stockMovements || [],
-      (sm) => stripUndefined({ ...sm }),
+      sanitizeStockMovementForCloud,
       false
     );
     diffCollection(
       'maintenanceTasks',
       prev.maintenanceTasks || [],
       next.maintenanceTasks || [],
-      (m) =>
-        stripUndefined({
-          ...(m.sid ? enrichOwner({ ...m, sid: m.sid }, studentsById) : m),
-        }),
+      (m) => sanitizeMaintenanceTaskForCloud(m, studentsById),
       false
     );
     diffCollection(
       'hostelEvents',
       prev.hostelEvents || [],
       next.hostelEvents || [],
-      (ev) => stripUndefined({ ...ev }),
+      sanitizeHostelEventForCloud,
       true
     );
     diffCollection(
@@ -2683,7 +3437,7 @@ export function buildCloudDiffOps(
       for (const [id, n] of newMap) {
         const oldN = oldMap.get(id);
         if (!oldN) {
-          pushOp('set', 'notifications', id, stripUndefined({ ...n }));
+          pushOp('set', 'notifications', id, sanitizeNotificationForCloud(n, studentsById));
         } else if (oldN.read !== n.read) {
           pushOp('update', 'notifications', id, { read: n.read });
         }
@@ -2703,10 +3457,17 @@ export function buildCloudDiffOps(
       (next.notifications || [])
         .filter((n) => n.recipientRole === 'resident' && !prevResNotifIds.has(n.id))
         .forEach((n) => {
-          const enriched = n.sid ? enrichOwner({ ...n, sid: n.sid }, studentsById) : n;
-          pushOp('set', 'notifications', n.id, stripUndefined({ ...enriched }));
+          pushOp('set', 'notifications', n.id, sanitizeNotificationForCloud(n, studentsById));
         });
     }
+
+    diffCollection(
+      'portalMessages',
+      prev.portalMessages || [],
+      next.portalMessages || [],
+      (m) => sanitizePortalMessageForCloud(m, studentsById),
+      true
+    );
 
     if (next.log.length > prev.log.length) {
       const added = next.log.slice(prev.log.length);
@@ -2754,7 +3515,7 @@ export function buildCloudDiffOps(
           'set',
           'requests',
           r.id,
-          stripUndefined({
+          sanitizeRequestForCloud({
             ...r,
             ownerUid: user.uid,
             ownerEmail: email,
@@ -2806,7 +3567,7 @@ export function buildCloudDiffOps(
           'set',
           'maintenanceTasks',
           task.id,
-          stripUndefined({
+          sanitizeMaintenanceTaskForCloud({
             ...task,
             ownerUid: user.uid,
             ownerEmail: email,
@@ -2822,12 +3583,7 @@ export function buildCloudDiffOps(
       'plannerItems',
       prev.plannerItems || [],
       next.plannerItems || [],
-      (item) =>
-        stripUndefined({
-          ...item,
-          ownerUid: user.uid,
-          ownerEmail: email,
-        }),
+      (item) => sanitizePlannerItemForCloud(item, user.uid, email),
       true
     );
 
@@ -2909,7 +3665,7 @@ export function buildCloudDiffOps(
             'set',
             'notifications',
             id,
-            stripUndefined({
+            sanitizeNotificationForCloud({
               ...n,
               recipientRole: 'resident',
               ownerUid: user.uid,
@@ -2923,6 +3679,47 @@ export function buildCloudDiffOps(
       for (const id of oldMap.keys()) {
         if (!newMap.has(id)) {
           pushOp('delete', 'notifications', id);
+        }
+      }
+    }
+
+    // Resident portalMessages (create messages to admin, mark direct messages read, delete own sent messages)
+    {
+      const prevMsgs = (prev.portalMessages || []).filter(
+        (m) => m.recipientRole !== 'all_residents'
+      );
+      const nextMsgs = (next.portalMessages || []).filter(
+        (m) => m.recipientRole !== 'all_residents'
+      );
+      const oldMap = new Map(prevMsgs.map((m) => [m.id, m]));
+      const newMap = new Map(nextMsgs.map((m) => [m.id, m]));
+      for (const [id, m] of newMap) {
+        const oldM = oldMap.get(id);
+        if (!oldM) {
+          pushOp(
+            'set',
+            'portalMessages',
+            id,
+            sanitizePortalMessageForCloud({
+              ...m,
+              senderRole: 'resident',
+              recipientRole: 'admin',
+              kind: 'message',
+              readByResident: true,
+              readByAdmin: false,
+              senderUid: user.uid,
+              ownerUid: user.uid,
+              ownerEmail: email,
+            })
+          );
+        } else if (oldM.readByResident !== m.readByResident && m.recipientRole === 'resident') {
+          pushOp('update', 'portalMessages', id, { readByResident: true });
+        }
+      }
+      for (const id of oldMap.keys()) {
+        const oldM = oldMap.get(id);
+        if (!newMap.has(id) && oldM && oldM.senderRole === 'resident') {
+          pushOp('delete', 'portalMessages', id);
         }
       }
     }
@@ -2982,42 +3779,85 @@ async function executeSyncOpsInternal(
   const { forceOverwriteKeys = new Set<string>(), queueIfOffline = true } = options;
 
   // Re-sanitize queued ops so stale localStorage queue items also obey firestore.rules
+  const sanitizeQueuedPayload = (
+    path: string,
+    data: Record<string, unknown>
+  ): Record<string, unknown> => {
+    if (path === 'config') return sanitizeConfigForCloud(data as unknown as HostelConfig);
+    if (path === 'security') return sanitizeSecurityForCloud(data);
+    if (path === 'rooms') return sanitizeRoomForCloud(data as unknown as Room);
+    if (path === 'residents') return sanitizeResidentForCloud(data as unknown as Resident);
+    if (path === 'payments') return sanitizePaymentForCloud(data as unknown as Payment);
+    if (path === 'pendingPayments') {
+      return sanitizePendingPaymentForCloud(data as unknown as PendingPayment);
+    }
+    if (path === 'damages') return sanitizeDamageForCloud(data as unknown as DamageCharge);
+    if (path === 'expenses') return sanitizeExpenseForCloud(data as unknown as Expense);
+    if (path === 'stays') return sanitizeStayForCloud(data as unknown as HolidayStay);
+    if (path === 'journal') return sanitizeJournalForCloud(data as unknown as JournalEntry);
+    if (path === 'reconciliations') {
+      return sanitizeReconForCloud(data as unknown as ReconciliationRecord);
+    }
+    if (path === 'requests') return sanitizeRequestForCloud(data as unknown as ChangeRequest);
+    if (path === 'applications') {
+      return sanitizeAppForCloud(data as unknown as ApplicationRecord);
+    }
+    if (path === 'registrations') {
+      return sanitizeRegForCloud(data as unknown as RegistrationRequest);
+    }
+    if (path === 'greetings') return sanitizeGreetingForCloud(data as unknown as GreetingMessage);
+    if (path === 'inventoryTemplates') {
+      return sanitizeTemplateForCloud(data as unknown as RoomInventoryTemplate);
+    }
+    if (path === 'inventoryInspections') {
+      return sanitizeInspectionForCloud(data as unknown as InventoryInspection);
+    }
+    if (path === 'assets') return sanitizeAssetForCloud(data as unknown as HostelAsset);
+    if (path === 'consumables') {
+      return sanitizeConsumableForCloud(data as unknown as ConsumableItem);
+    }
+    if (path === 'stockMovements') {
+      return sanitizeStockMovementForCloud(data as unknown as StockMovement);
+    }
+    if (path === 'maintenanceTasks') {
+      return sanitizeMaintenanceTaskForCloud(data as unknown as MaintenanceTask);
+    }
+    if (path === 'hostelEvents') {
+      return sanitizeHostelEventForCloud(data as unknown as HostelEvent);
+    }
+    if (path === 'notifications') {
+      return sanitizeNotificationForCloud(data as unknown as AppNotification);
+    }
+    if (path === 'portalMessages') {
+      return sanitizePortalMessageForCloud(data as unknown as PortalMessage);
+    }
+    if (path === 'plannerItems') {
+      return sanitizePlannerItemForCloud(data as unknown as PlannerItem);
+    }
+    if (path === 'awardCategories') {
+      return sanitizeAwardCategoryForCloud(data as unknown as AwardCategory);
+    }
+    if (path === 'awardNominees') {
+      return sanitizeAwardNomineeForCloud(data as unknown as AwardNominee);
+    }
+    if (path === 'awardVotes') {
+      return sanitizeAwardVoteForCloud(data as unknown as AwardVote);
+    }
+    if (path === 'awardWinners') {
+      return sanitizeAwardWinnerForCloud(data as unknown as AwardWinner);
+    }
+    if (path === 'serviceReviews') {
+      return sanitizeServiceReviewForCloud(data as unknown as ServiceReview);
+    }
+    if (path === 'slides') {
+      return sanitizeSlideForCloud(data as unknown as BannerSlide);
+    }
+    return data;
+  };
+
   const ops = rawOps.map((op) => {
     if (op.type !== 'set' || !op.data) return op;
-    if (op.path === 'config' && op.docId === 'hostel') {
-      return { ...op, data: sanitizeConfigForCloud(op.data as unknown as HostelConfig) };
-    }
-    if (op.path === 'residents') {
-      return { ...op, data: sanitizeResidentForCloud(op.data as unknown as Resident) };
-    }
-    if (op.path === 'awardCategories') {
-      return { ...op, data: sanitizeAwardCategoryForCloud(op.data as unknown as AwardCategory) };
-    }
-    if (op.path === 'awardNominees') {
-      return { ...op, data: sanitizeAwardNomineeForCloud(op.data as unknown as AwardNominee) };
-    }
-    if (op.path === 'awardVotes') {
-      return { ...op, data: sanitizeAwardVoteForCloud(op.data as unknown as AwardVote) };
-    }
-    if (op.path === 'awardWinners') {
-      return { ...op, data: sanitizeAwardWinnerForCloud(op.data as unknown as AwardWinner) };
-    }
-    if (op.path === 'serviceReviews') {
-      return { ...op, data: sanitizeServiceReviewForCloud(op.data as unknown as ServiceReview) };
-    }
-    if (op.path === 'inventoryInspections') {
-      return {
-        ...op,
-        data: sanitizeInspectionForCloud(op.data as unknown as InventoryInspection),
-      };
-    }
-    if (op.path === 'slides') {
-      return {
-        ...op,
-        data: sanitizeSlideForCloud(op.data as unknown as BannerSlide),
-      };
-    }
-    return op;
+    return { ...op, data: sanitizeQueuedPayload(op.path, op.data) };
   });
 
   if (ops.length === 0) {
@@ -3053,22 +3893,40 @@ async function executeSyncOpsInternal(
   const conflicts: SyncConflict[] = [];
   const opsToCommit: SyncOp[] = [];
   const remoteSnapshotMap = new Map<string, Record<string, unknown> | null>();
+  const alreadyMatchedIds = new Set<string>();
 
+  const opsToVerify: SyncOp[] = [];
   for (const op of ops) {
     const key = docBaselineKey(op.path, op.docId);
-
     if (APPEND_ONLY_PATHS.has(op.path) || forceOverwriteKeys.has(key)) {
       opsToCommit.push(op);
-      continue;
+    } else {
+      opsToVerify.push(op);
     }
+  }
 
-    let remoteData: Record<string, unknown> | null = null;
-    try {
-      const snap = await getDoc(doc(db, op.path, op.docId));
-      remoteData = snap.exists() ? stripUndefined(snap.data() as Record<string, unknown>) : null;
-      remoteSnapshotMap.set(key, remoteData);
-    } catch (err) {
-      if (isTransientNetworkError(err)) {
+  // Fetch remote snapshots in bounded parallel chunks instead of serial round trips
+  const VERIFY_CHUNK = 8;
+  for (let i = 0; i < opsToVerify.length; i += VERIFY_CHUNK) {
+    const chunk = opsToVerify.slice(i, i + VERIFY_CHUNK);
+    const results = await Promise.all(
+      chunk.map(async (op) => {
+        const key = docBaselineKey(op.path, op.docId);
+        try {
+          const snap = await getDoc(doc(db, op.path, op.docId));
+          const remoteData = snap.exists()
+            ? stripUndefined(snap.data() as Record<string, unknown>)
+            : null;
+          return { op, key, remoteData, error: null as unknown };
+        } catch (err) {
+          return { op, key, remoteData: null, error: err as unknown };
+        }
+      })
+    );
+
+    const firstError = results.find((r) => r.error !== null)?.error;
+    if (firstError) {
+      if (isTransientNetworkError(firstError)) {
         const merged = queueIfOffline ? enqueueSyncOps(loadSyncQueue(), ops) : loadSyncQueue();
         if (queueIfOffline) saveSyncQueue(merged);
         return {
@@ -3083,27 +3941,45 @@ async function executeSyncOpsInternal(
         syncedCount: 0,
         queuedCount: loadSyncQueue().length,
         conflicts: [],
-        errorMessage: err instanceof Error ? err.message : 'Failed to verify remote record.',
+        errorMessage:
+          firstError instanceof Error ? firstError.message : 'Failed to verify remote record.',
       };
     }
 
-    // If server already reflects the exact intended change, treat as synced
-    if (doesRemoteMatchOp(remoteData, op)) {
-      if (remoteData) {
-        const norm = normalizeComparable(remoteData);
-        if (norm) baseline[key] = norm;
-      } else {
-        delete baseline[key];
+    for (const { op, key, remoteData } of results) {
+      remoteSnapshotMap.set(key, remoteData);
+
+      // If server already reflects the exact intended change, treat as synced
+      if (doesRemoteMatchOp(remoteData, op)) {
+        alreadyMatchedIds.add(op.id);
+        if (remoteData) {
+          const norm = normalizeComparable(remoteData);
+          if (norm) baseline[key] = norm;
+        } else {
+          delete baseline[key];
+        }
+        continue;
       }
-      continue;
-    }
 
-    const baselineDoc = baseline[key] ?? null;
+      const baselineDoc = baseline[key] ?? null;
 
-    if (baselineDoc) {
-      const remoteDeleted = remoteData === null;
-      const remoteChanged = remoteData !== null && recordsDiffer(remoteData, baselineDoc);
-      if (remoteDeleted || remoteChanged) {
+      if (baselineDoc) {
+        const remoteDeleted = remoteData === null;
+        const remoteChanged = remoteData !== null && recordsDiffer(remoteData, baselineDoc);
+        if (remoteDeleted || remoteChanged) {
+          conflicts.push({
+            id: op.id,
+            path: op.path,
+            docId: op.docId,
+            label: op.label,
+            localData: op.data ? stripUndefined({ ...op.data }) : null,
+            remoteData,
+            baselineData: baselineDoc,
+            detectedAt: new Date().toISOString(),
+          });
+          continue;
+        }
+      } else if (op.type === 'set' && remoteData !== null && recordsDiffer(remoteData, op.data)) {
         conflicts.push({
           id: op.id,
           path: op.path,
@@ -3111,57 +3987,18 @@ async function executeSyncOpsInternal(
           label: op.label,
           localData: op.data ? stripUndefined({ ...op.data }) : null,
           remoteData,
-          baselineData: baselineDoc,
+          baselineData: null,
           detectedAt: new Date().toISOString(),
         });
         continue;
       }
-    } else if (op.type === 'set' && remoteData !== null && recordsDiffer(remoteData, op.data)) {
-      conflicts.push({
-        id: op.id,
-        path: op.path,
-        docId: op.docId,
-        label: op.label,
-        localData: op.data ? stripUndefined({ ...op.data }) : null,
-        remoteData,
-        baselineData: null,
-        detectedAt: new Date().toISOString(),
-      });
-      continue;
-    }
 
-    opsToCommit.push(op);
+      opsToCommit.push(op);
+    }
   }
 
-  // Commit non-conflicting ops
-  if (opsToCommit.length > 0) {
-    try {
-      await commitRawBatches(opsToCommit);
-    } catch (err) {
-      if (isTransientNetworkError(err) || isQuotaExceededError(err)) {
-        const merged = queueIfOffline ? enqueueSyncOps(loadSyncQueue(), opsToCommit) : loadSyncQueue();
-        if (queueIfOffline) saveSyncQueue(merged);
-        return {
-          status: isQuotaExceededError(err) ? 'error' : 'queued',
-          syncedCount: 0,
-          queuedCount: merged.length,
-          conflicts,
-          errorMessage: isQuotaExceededError(err)
-            ? 'Cloud free-tier daily write quota exceeded. Changes are safely queued locally.'
-            : undefined,
-        };
-      }
-      return {
-        status: 'error',
-        syncedCount: 0,
-        queuedCount: loadSyncQueue().length,
-        conflicts,
-        errorMessage: humanizeSyncError(err instanceof Error ? err.message : 'Cloud write rejected.'),
-      };
-    }
-
-    // Advance baseline for committed ops
-    for (const op of opsToCommit) {
+  const advanceBaselineForOps = (committed: SyncOp[]) => {
+    for (const op of committed) {
       if (APPEND_ONLY_PATHS.has(op.path)) continue;
       const key = docBaselineKey(op.path, op.docId);
       if (op.type === 'delete') {
@@ -3174,6 +4011,51 @@ async function executeSyncOpsInternal(
         const merged = normalizeComparable({ ...baseObj, ...op.data });
         if (merged) baseline[key] = merged;
       }
+    }
+  };
+
+  // Commit non-conflicting ops with partial progress preservation
+  if (opsToCommit.length > 0) {
+    const commitRes = await commitRawBatchesTracked(opsToCommit);
+    advanceBaselineForOps(commitRes.committedOps);
+
+    if (commitRes.error) {
+      saveCloudBaseline(baseline);
+
+      const settledPartialIds = new Set<string>([
+        ...alreadyMatchedIds,
+        ...commitRes.committedOps.map((o) => o.id),
+        ...commitRes.alreadySyncedIds,
+        ...conflicts.map((c) => c.id),
+      ]);
+      const partialRemaining = loadSyncQueue().filter((o) => !settledPartialIds.has(o.id));
+      const err = commitRes.error;
+
+      if (isTransientNetworkError(err) || isQuotaExceededError(err)) {
+        const uncommittedOps = opsToCommit.filter((o) => !settledPartialIds.has(o.id));
+        const merged = queueIfOffline
+          ? enqueueSyncOps(partialRemaining, uncommittedOps)
+          : partialRemaining;
+        if (queueIfOffline) saveSyncQueue(merged);
+        return {
+          status: isQuotaExceededError(err) ? 'error' : 'queued',
+          syncedCount: commitRes.committedOps.length,
+          queuedCount: merged.length,
+          conflicts,
+          errorMessage: isQuotaExceededError(err)
+            ? 'Cloud free-tier daily write quota exceeded. Changes are safely queued locally.'
+            : undefined,
+        };
+      }
+
+      saveSyncQueue(partialRemaining);
+      return {
+        status: 'error',
+        syncedCount: commitRes.committedOps.length,
+        queuedCount: partialRemaining.length,
+        conflicts,
+        errorMessage: humanizeSyncError(err instanceof Error ? err.message : 'Cloud write rejected.'),
+      };
     }
   }
 
@@ -3289,7 +4171,7 @@ export async function forcePushConflictVersion(
         if (res) data = sanitizeResidentForCloud(res);
       } else if (conflict.path === 'payments') {
         const pay = localState.pays.find((p) => p.id === conflict.docId);
-        if (pay) data = stripUndefined({ ...enrichOwner(pay, studentsById) });
+        if (pay) data = sanitizePaymentForCloud(pay, studentsById);
       }
       op = {
         id: `force_${conflict.id}`,

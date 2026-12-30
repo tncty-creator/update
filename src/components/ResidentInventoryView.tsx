@@ -27,7 +27,8 @@ import type {
   Resident,
   SyncOutcome,
 } from '../types';
-import { Button, EmptyState, Field, Modal, StatusLabel, inputCls } from './ui';
+import { BackButton, Button, EmptyState, Field, Modal, StatusLabel, inputCls } from './ui';
+import { triggerConfetti } from '../lib/celebrate';
 
 const CONDITION_BUTTONS: Array<{
   value: InspectionDeclaration;
@@ -232,6 +233,7 @@ export const ResidentInventoryView: React.FC<{
 
       if (outcome.localOk) {
         setPanelMode(null);
+        triggerConfetti();
         notify(
           outcome.cloudStatus === 'synced'
             ? 'Check-In checklist submitted and synced to administrator.'
@@ -325,6 +327,7 @@ export const ResidentInventoryView: React.FC<{
 
       if (outcome.localOk) {
         setPanelMode(null);
+        triggerConfetti();
         notify(
           checkoutIntent === 'reserve_next_semester'
             ? 'Staff checkout inspection requested and next semester space reservation sent to administrator.'
@@ -562,10 +565,8 @@ export const ResidentInventoryView: React.FC<{
               </div>
             )}
 
-            <div className="flex justify-end gap-2">
-              <Button type="button" variant="secondary" onClick={() => setPanelMode(null)}>
-                Cancel
-              </Button>
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--ui-border)]">
+              <BackButton onClick={() => setPanelMode(null)} label="Back" />
               <Button type="submit" variant="primary" disabled={submitting}>
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 {submitting ? 'Submitting...' : 'Confirm & submit check-in'}
@@ -591,14 +592,10 @@ export const ResidentInventoryView: React.FC<{
                   Follow this 3-step departure process to declare your plans, review your room inventory, and request official staff sign-off.
                 </p>
               </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
+              <BackButton
                 onClick={() => setPanelMode(null)}
-              >
-                Cancel
-              </Button>
+                label="Back"
+              />
             </div>
 
             {/* Step 1: Future Plans */}
@@ -797,10 +794,8 @@ export const ResidentInventoryView: React.FC<{
                 </div>
               )}
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--ui-border)]">
-                <Button type="button" variant="secondary" onClick={() => setPanelMode(null)}>
-                  Cancel
-                </Button>
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--ui-border)]">
+                <BackButton onClick={() => setPanelMode(null)} label="Back" />
                 <Button type="submit" variant="primary" disabled={submitting}>
                   <ShieldCheck className="w-3.5 h-3.5" />
                   {submitting

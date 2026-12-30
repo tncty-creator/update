@@ -160,12 +160,417 @@
   animation: toastSlideUp 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes slideInLeft {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes pulseStat {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+.animate-slide-left {
+  animation: slideInLeft 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.card-hover {
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), border-color 180ms ease-out;
+}
+.card-hover:hover {
+  transform: translateY(-2px);
+}
+
+@keyframes scaleUpPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-float {
+  animation: viewFadeIn 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-glow-gold {
+  box-shadow: 0 4px 20px -4px rgba(198, 161, 91, 0.38);
+}
+
+.animate-bounce-subtle {
+  animation: scaleUpPop 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-scale-pop {
+  animation: scaleUpPop 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.shimmer-badge {
+  background: linear-gradient(
+    90deg,
+    rgba(245, 158, 11, 0.16) 0%,
+    rgba(251, 191, 36, 0.28) 50%,
+    rgba(245, 158, 11, 0.16) 100%
+  );
+}
+
+.progress-bar-smooth {
+  transition: width 600ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Lively 3D Golden & Teal Award Trophy Animations (compositor-only transform & opacity) */
+@keyframes trophy3DSway {
+  0%, 100% {
+    transform: perspective(700px) rotateY(-18deg) rotateX(6deg) translateY(0px);
+  }
+  50% {
+    transform: perspective(700px) rotateY(18deg) rotateX(-5deg) translateY(-4px);
+  }
+}
+
+@keyframes trophyShineSweep {
+  0%, 35% {
+    transform: translateX(-160%) skewX(-22deg);
+    opacity: 0;
+  }
+  52% {
+    opacity: 0.9;
+  }
+  72%, 100% {
+    transform: translateX(380%) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+@keyframes trophyOrbitSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes trophySparklePulse {
+  0%, 100% {
+    transform: scale(0.72) rotate(0deg);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.18) rotate(20deg);
+    opacity: 1;
+  }
+}
+
+.trophy-3d-stage {
+  animation: trophy3DSway 4.6s ease-in-out infinite;
+  will-change: transform;
+}
+
+.trophy-shine-sweep {
+  animation: trophyShineSweep 3.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.trophy-orbit-ring {
+  animation: trophyOrbitSpin 18s linear infinite;
+  will-change: transform;
+}
+
+.trophy-sparkle-1 {
+  animation: trophySparklePulse 2.2s ease-in-out infinite;
+}
+
+.trophy-sparkle-2 {
+  animation: trophySparklePulse 2.6s ease-in-out 0.6s infinite;
+}
+
+.trophy-sparkle-3 {
+  animation: trophySparklePulse 2.4s ease-in-out 1.2s infinite;
+}
+
+@keyframes awardsTickerMarquee {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.awards-ticker-viewport {
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 3%,
+    #000 97%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 3%,
+    #000 97%,
+    transparent 100%
+  );
+}
+
+.awards-ticker-track {
+  display: flex;
+  width: max-content;
+  animation: awardsTickerMarquee 42s linear infinite;
+  will-change: transform;
+}
+
+.awards-ticker-viewport:hover .awards-ticker-track,
+.awards-ticker-viewport:focus-within .awards-ticker-track,
+.awards-ticker-track[data-paused='true'] {
+  animation-play-state: paused;
+}
+
+/* 15 Randomized GPU-Composited Slideshow Transitions */
+.slideshow-stage {
+  perspective: 1400px;
+}
+
+.slide-tx-enter,
+.slide-tx-exit {
+  animation-duration: 740ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-fill-mode: both;
+  will-change: transform, opacity, clip-path, filter;
+  backface-visibility: hidden;
+}
+
+/* 1. Silky Cross-Dissolve */
+@keyframes txCrossDissolveIn {
+  from { opacity: 0; transform: scale(1.02); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes txCrossDissolveOut {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.985); }
+}
+.slide-tx-crossDissolve-in { animation-name: txCrossDissolveIn; }
+.slide-tx-crossDissolve-out { animation-name: txCrossDissolveOut; }
+
+/* 2. Parallax Glide Left */
+@keyframes txSlideLeftIn {
+  from { opacity: 0.25; transform: translate3d(100%, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes txSlideLeftOut {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(-28%, 0, 0) scale(0.94); }
+}
+.slide-tx-slideLeftParallax-in { animation-name: txSlideLeftIn; }
+.slide-tx-slideLeftParallax-out { animation-name: txSlideLeftOut; }
+
+/* 3. Parallax Glide Right */
+@keyframes txSlideRightIn {
+  from { opacity: 0.25; transform: translate3d(-100%, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes txSlideRightOut {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(28%, 0, 0) scale(0.94); }
+}
+.slide-tx-slideRightParallax-in { animation-name: txSlideRightIn; }
+.slide-tx-slideRightParallax-out { animation-name: txSlideRightOut; }
+
+/* 4. Vertical Elevator Rise */
+@keyframes txPushUpIn {
+  from { opacity: 0.2; transform: translate3d(0, 100%, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes txPushUpOut {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(0, -35%, 0) scale(0.95); }
+}
+.slide-tx-pushUp-in { animation-name: txPushUpIn; }
+.slide-tx-pushUp-out { animation-name: txPushUpOut; }
+
+/* 5. Cascade Drop */
+@keyframes txPushDownIn {
+  from { opacity: 0.2; transform: translate3d(0, -100%, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes txPushDownOut {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(0, 35%, 0) scale(0.95); }
+}
+.slide-tx-pushDown-in { animation-name: txPushDownIn; }
+.slide-tx-pushDown-out { animation-name: txPushDownOut; }
+
+/* 6. Cinema Zoom Push */
+@keyframes txZoomInIn {
+  from { opacity: 0; transform: scale(0.84); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes txZoomInOut {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(1.1); }
+}
+.slide-tx-zoomInKenBurns-in { animation-name: txZoomInIn; }
+.slide-tx-zoomInKenBurns-out { animation-name: txZoomInOut; }
+
+/* 7. Dramatic Pullback */
+@keyframes txZoomOutIn {
+  from { opacity: 0; transform: scale(1.15); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes txZoomOutOut {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.88); }
+}
+.slide-tx-zoomOutSettle-in { animation-name: txZoomOutIn; }
+.slide-tx-zoomOutSettle-out { animation-name: txZoomOutOut; }
+
+/* 8. 3D Card Turn (Y-Axis) */
+@keyframes txFlip3DYIn {
+  from { opacity: 0; transform: rotateY(-78deg) scale(0.92); }
+  to { opacity: 1; transform: rotateY(0deg) scale(1); }
+}
+@keyframes txFlip3DYOut {
+  from { opacity: 1; transform: rotateY(0deg) scale(1); }
+  to { opacity: 0; transform: rotateY(72deg) scale(0.9); }
+}
+.slide-tx-flip3DY-in { animation-name: txFlip3DYIn; }
+.slide-tx-flip3DY-out { animation-name: txFlip3DYOut; }
+
+/* 9. 3D Horizon Flip (X-Axis) */
+@keyframes txFlip3DXIn {
+  from { opacity: 0; transform: rotateX(70deg) scale(0.92); }
+  to { opacity: 1; transform: rotateX(0deg) scale(1); }
+}
+@keyframes txFlip3DXOut {
+  from { opacity: 1; transform: rotateX(0deg) scale(1); }
+  to { opacity: 0; transform: rotateX(-68deg) scale(0.9); }
+}
+.slide-tx-flip3DX-in { animation-name: txFlip3DXIn; }
+.slide-tx-flip3DX-out { animation-name: txFlip3DXOut; }
+
+/* 10. 3D Prism Swing */
+@keyframes txCubeSwingIn {
+  from { opacity: 0; transform-origin: left center; transform: translate3d(42%, 0, 0) rotateY(48deg) scale(0.92); }
+  to { opacity: 1; transform-origin: left center; transform: translate3d(0, 0, 0) rotateY(0deg) scale(1); }
+}
+@keyframes txCubeSwingOut {
+  from { opacity: 1; transform-origin: right center; transform: translate3d(0, 0, 0) rotateY(0deg) scale(1); }
+  to { opacity: 0; transform-origin: right center; transform: translate3d(-40%, 0, 0) rotateY(-46deg) scale(0.92); }
+}
+.slide-tx-cubeSwing-in { animation-name: txCubeSwingIn; }
+.slide-tx-cubeSwing-out { animation-name: txCubeSwingOut; }
+
+/* 11. Diagonal Spotlight Wipe */
+@keyframes txDiagonalWipeIn {
+  from { opacity: 0.7; clip-path: polygon(0 0, 0 0, 0 0, 0 0); transform: scale(1.03); }
+  to { opacity: 1; clip-path: polygon(0 0, 140% 0, 140% 140%, 0 140%); transform: scale(1); }
+}
+@keyframes txDiagonalWipeOut {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.97); }
+}
+.slide-tx-diagonalWipe-in { animation-name: txDiagonalWipeIn; }
+.slide-tx-diagonalWipe-out { animation-name: txDiagonalWipeOut; }
+
+/* 12. Iris Aperture Reveal */
+@keyframes txIrisCircleIn {
+  from { opacity: 0.55; clip-path: circle(0% at 50% 50%); transform: scale(1.05); }
+  to { opacity: 1; clip-path: circle(135% at 50% 50%); transform: scale(1); }
+}
+@keyframes txIrisCircleOut {
+  from { opacity: 1; }
+  to { opacity: 0; transform: scale(0.96); }
+}
+.slide-tx-irisCircle-in { animation-name: txIrisCircleIn; }
+.slide-tx-irisCircle-out { animation-name: txIrisCircleOut; }
+
+/* 13. Grand Theatre Curtains */
+@keyframes txCurtainSplitIn {
+  from { opacity: 0.5; clip-path: inset(0 50% 0 50%); transform: scale(1.03); }
+  to { opacity: 1; clip-path: inset(0 0 0 0); transform: scale(1); }
+}
+@keyframes txCurtainSplitOut {
+  from { opacity: 1; }
+  to { opacity: 0; transform: scale(0.96); }
+}
+.slide-tx-curtainSplit-in { animation-name: txCurtainSplitIn; }
+.slide-tx-curtainSplit-out { animation-name: txCurtainSplitOut; }
+
+/* 14. Horizon Shutter Sweep */
+@keyframes txShutterSliceIn {
+  from { opacity: 0.5; clip-path: inset(50% 0 50% 0); transform: scale(1.03); }
+  to { opacity: 1; clip-path: inset(0 0 0 0); transform: scale(1); }
+}
+@keyframes txShutterSliceOut {
+  from { opacity: 1; }
+  to { opacity: 0; transform: scale(0.96); }
+}
+.slide-tx-shutterSlice-in { animation-name: txShutterSliceIn; }
+.slide-tx-shutterSlice-out { animation-name: txShutterSliceOut; }
+
+/* 15. Velvet Tilt & Soft Focus */
+@keyframes txVelvetTiltIn {
+  from { opacity: 0; filter: blur(10px) brightness(1.1); transform: rotate(-2.2deg) scale(1.08); }
+  to { opacity: 1; filter: blur(0px) brightness(1); transform: rotate(0deg) scale(1); }
+}
+@keyframes txVelvetTiltOut {
+  from { opacity: 1; filter: blur(0px); transform: rotate(0deg) scale(1); }
+  to { opacity: 0; filter: blur(8px); transform: rotate(2deg) scale(0.94); }
+}
+.slide-tx-velvetTilt-in { animation-name: txVelvetTiltIn; }
+.slide-tx-velvetTilt-out { animation-name: txVelvetTiltOut; }
+
 @media (prefers-reduced-motion: reduce) {
   .animate-view-in,
   .animate-modal-in,
   .animate-backdrop-in,
-  .animate-toast-in {
+  .animate-toast-in,
+  .animate-slide-left,
+  .animate-float,
+  .animate-glow-gold,
+  .animate-bounce-subtle,
+  .animate-scale-pop,
+  .shimmer-badge,
+  .progress-bar-smooth,
+  .card-hover,
+  .trophy-3d-stage,
+  .trophy-shine-sweep,
+  .trophy-orbit-ring,
+  .trophy-sparkle-1,
+  .trophy-sparkle-2,
+  .trophy-sparkle-3,
+  .awards-ticker-track,
+  .slide-tx-enter,
+  .slide-tx-exit {
     animation: none !important;
+    transform: none !important;
+    clip-path: none !important;
+    filter: none !important;
+    transition: none !important;
+  }
+  .awards-ticker-viewport {
+    overflow-x: auto;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  .awards-ticker-clone {
+    display: none !important;
   }
   * {
     transition-duration: 0.01ms !important;
@@ -186,6 +591,25 @@
 }
 ::-webkit-scrollbar-thumb:hover {
   background: #b1beb8;
+}
+
+/* Seamless subtle scrollbar for dark teal desktop sidebars */
+.sidebar-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+.sidebar-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+.sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.sidebar-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+}
+.sidebar-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.3);
 }
 
 /* Print layout for receipts and financial reports */

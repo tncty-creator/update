@@ -9,6 +9,7 @@ import {
   KeyRound,
   Lock,
   Cloud,
+  Compass,
 } from 'lucide-react';
 import {
   EDU_LEVELS,
@@ -27,8 +28,10 @@ import {
   recordFailedAuthAttempt,
 } from '../lib/security';
 import type { AuthSession, HostelState, Resident, SyncOutcome } from '../types';
+import { normalizeReferralCode } from '../lib/showcase';
 import { CloudStatusBadge, PWAInstallButton, type CloudSyncState } from './PWAControls';
-import { BrandLogo, Button, Field, Modal, inputCls } from './ui';
+import { BackButton, BrandLogo, Button, Field, Modal, inputCls } from './ui';
+import { triggerConfetti } from '../lib/celebrate';
 
 interface LoginViewProps {
   state: HostelState;
@@ -44,6 +47,9 @@ interface LoginViewProps {
   authReady?: boolean;
   syncState?: CloudSyncState;
   onStartCheckIn?: () => void;
+  onOpenShowcase?: (referralCode?: string | null) => void;
+  initialReferralCode?: string | null;
+  initialOpenReg?: boolean;
   onLoadSample: () => void;
   notify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
 }
@@ -58,6 +64,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
   authReady = true,
   syncState = 'local',
   onStartCheckIn,
+  onOpenShowcase,
+  initialReferralCode = null,
+  initialOpenReg = false,
   onLoadSample,
   notify,
 }) => {
@@ -102,6 +111,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     np2: '',
     ne: '',
     consent: 'No' as 'Yes' | 'No',
+    referralCode: normalizeReferralCode(initialReferralCode) || '',
   });
   const [regError, setRegError] = useState('');
 
@@ -138,7 +148,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
       setActError('');
       setActOpen(true);
     }
-  }, []);
+    const cleanRef = normalizeReferralCode(initialReferralCode);
+    if (cleanRef) {
+      setRegData((prev) => ({ ...prev, referralCode: cleanRef }));
+    }
+    if (initialOpenReg) {
+      setRoleTab('student');
+      setRegStep(1);
+      setRegOpen(true);
+    }
+  }, [initialReferralCode, initialOpenReg]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -359,10 +378,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
       regData.cat === 'Student'
         ? parseAcademicYearFromStage(regData.stg)
         : undefined;
+    const cleanRef = normalizeReferralCode(regData.referralCode);
     const ok = updateState((d) => {
       d.regs.push({
         id: `reg_${uid()}`,
         ...regData,
+        referralCode: cleanRef || undefined,
         name: cleanName,
         preferredName: regData.preferredName.trim() || undefined,
         email: cleanEmail,
@@ -374,7 +395,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
             at: nowIso,
             by: cleanName,
             action: 'Submitted',
-            note: 'Self-registration submitted for administrator review.',
+            note: cleanRef
+              ? `Self-registration submitted with referral code ${cleanRef}.`
+              : 'Self-registration submitted for administrator review.',
           },
         ],
       });
@@ -387,6 +410,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     });
     if (ok) {
       setRegOpen(false);
+      triggerConfetti();
       notify(
         `Application submitted for administrator review. Once approved and assigned a room, your activation details will be sent via ${regData.pref}.`,
         'success'
@@ -486,6 +510,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       }
       setActOpen(false);
       clearFailedAuthAttempts();
+      triggerConfetti();
       notify(`Welcome, ${match.preferredName || match.name}! Account activated.`, 'success');
       onLogin({ role: 'student', id: match.id, verifiedFactors: 1 });
     } finally {
@@ -600,7 +625,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 {state.cfg.name}
               </h1>
               <p className="text-xs text-[var(--ui-muted)] mt-1">
-                Sign in as administrator or resident
+                Sign in to your hostel portal
               </p>
             </div>
 
@@ -624,7 +649,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     : 'text-[var(--ui-muted)] hover:text-[var(--ui-heading)] border border-transparent'
                 }`}
               >
-                <ShieldCheck className="w-4 h-4" />
+                <ShieldCheck className="w-4 h-4 shrink-0" />
                 <span>Admin</span>
               </button>
               <button
@@ -642,7 +667,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     : 'text-[var(--ui-muted)] hover:text-[var(--ui-heading)] border border-transparent'
                 }`}
               >
-                <UserCheck className="w-4 h-4" />
+                <UserCheck className="w-4 h-4 shrink-0" />
                 <span>Resident</span>
               </button>
             </div>
@@ -707,7 +732,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 </div>
               )}
 
-              <Button type="submit" variant="primary" size="lg" className="w-full">
+              <Button
+                type="submit"
+                variant="primary"
+                size="lg"
+                className="w-full"
+              >
                 <Lock className="w-4 h-4" />
                 <span>Sign in</span>
                 <ArrowRight className="w-4 h-4" />
@@ -732,6 +762,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   <Cloud className="w-4 h-4 text-[var(--ui-accent)]" />
                   <span>Continue with Google</span>
                 </Button>
+                <p className="text-center text-[11px] text-[var(--ui-muted)] leading-snug">
+                  Staff &amp; security guards: tap <span className="font-medium text-[var(--ui-heading)]">Continue with Google</span> using your linked Gmail.
+                </p>
               </div>
             )}
 
@@ -778,40 +811,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     Forgot password?
                   </button>
                 </div>
-                {hasSample && (
-                  <div className="rounded-lg bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)] px-3 py-2 text-xs text-[var(--ui-muted)] flex items-center justify-between">
-                    <span>
-                      Demo: <span className="font-mono font-semibold text-[var(--ui-heading)]">TNC-0003</span> / <span className="font-mono font-semibold text-[var(--ui-heading)]">1234</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIdentifier('TNC-0003');
-                        setPassword('1234');
-                      }}
-                      className="text-[var(--ui-accent)] font-medium hover:underline cursor-pointer"
-                    >
-                      Fill
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {roleTab === 'admin' && hasSample && (
-              <div className="mt-5 pt-4 border-t border-[var(--ui-border)]">
-                <div className="rounded-lg bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)] px-3 py-2 text-xs text-[var(--ui-muted)] flex items-center justify-between">
-                  <span>
-                    Demo: <span className="font-mono font-semibold text-[var(--ui-heading)]">admin123</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setPassword('admin123')}
-                    className="text-[var(--ui-accent)] font-medium hover:underline cursor-pointer"
-                  >
-                    Fill
-                  </button>
-                </div>
               </div>
             )}
 
@@ -828,6 +827,27 @@ export const LoginView: React.FC<LoginViewProps> = ({
             )}
           </div>
         </div>
+
+        {onOpenShowcase && (
+          <button
+            type="button"
+            onClick={() => onOpenShowcase(regData.referralCode || initialReferralCode)}
+            className="mt-4 w-full rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface)] hover:border-[var(--ui-accent)] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <Compass className="w-4 h-4 text-[var(--ui-accent)] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[var(--ui-heading)] truncate">
+                  Explore Life at {state.cfg.shortName || 'TNCTY'}
+                </div>
+                <div className="text-xs text-[var(--ui-muted)] truncate">
+                  Photos, services, verified reviews &amp; room booking
+                </div>
+              </div>
+            </div>
+            <ArrowRight className="w-4 h-4 text-[var(--ui-muted)] shrink-0" />
+          </button>
+        )}
 
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
           <CloudStatusBadge syncState={syncState} />
@@ -864,7 +884,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           ))}
         </div>
 
-        <div className="space-y-4">
+        <div key={regStep} className="space-y-4 animate-view-in">
           {regStep === 1 && (
             <>
               <div className="grid sm:grid-cols-2 gap-3">
@@ -918,6 +938,17 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   }
                   placeholder="District / area / residential address"
                   className={inputCls}
+                />
+              </Field>
+              <Field label="Referral code (optional)">
+                <input
+                  value={regData.referralCode}
+                  onChange={(e) =>
+                    setRegData({ ...regData, referralCode: e.target.value.toUpperCase() })
+                  }
+                  placeholder="e.g. TNC-0001"
+                  maxLength={24}
+                  className={`${inputCls} font-mono uppercase`}
                 />
               </Field>
             </>
@@ -1221,12 +1252,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
           )}
 
           <div className="flex items-center justify-between pt-3 border-t border-[var(--ui-border)]">
-            <Button
-              variant="secondary"
+            <BackButton
               onClick={() => (regStep === 1 ? setRegOpen(false) : setRegStep(regStep - 1))}
-            >
-              {regStep === 1 ? 'Cancel' : 'Back'}
-            </Button>
+              label={regStep === 1 ? 'Back to Sign in' : `Back to Step ${regStep - 1}`}
+            />
             {regStep < 6 ? (
               <Button variant="primary" onClick={nextRegStep}>
                 Continue
@@ -1290,10 +1319,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
               </div>
             )}
 
-            <div className="flex justify-end pt-1">
-              <Button variant="secondary" onClick={() => setFpOpen(false)}>
-                Close
-              </Button>
+            <div className="flex justify-start pt-1">
+              <BackButton onClick={() => setFpOpen(false)} label="Back to Sign in" />
             </div>
           </div>
         ) : (
@@ -1328,14 +1355,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 {fpError}
               </div>
             )}
-            <div className="flex justify-end gap-2 pt-2">
-              <Button
-                variant="secondary"
-                disabled={fpBusy}
-                onClick={() => setFpOpen(false)}
-              >
-                Cancel
-              </Button>
+            <div className="flex justify-between gap-2 pt-2">
+              <BackButton
+                onClick={() => !fpBusy && setFpStage('lookup')}
+                label="Back"
+              />
               <Button
                 variant="primary"
                 disabled={fpBusy}
@@ -1397,15 +1421,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
               {actError}
             </div>
           )}
-          <div className="flex justify-end gap-2 pt-2 border-t border-[var(--ui-border)]">
-            <Button
-              type="button"
-              variant="secondary"
-              disabled={actBusy}
-              onClick={() => setActOpen(false)}
-            >
-              Cancel
-            </Button>
+          <div className="flex justify-between gap-2 pt-2 border-t border-[var(--ui-border)]">
+            <BackButton
+              onClick={() => !actBusy && setActOpen(false)}
+              label="Back to Sign in"
+            />
             <Button type="submit" variant="primary" disabled={actBusy}>
               <KeyRound className="w-4 h-4" />
               {actBusy ? 'Activating...' : 'Activate & sign in'}

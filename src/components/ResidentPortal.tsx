@@ -15,7 +15,7 @@ import {
   Palette,
   ClipboardCheck,
   CalendarDays,
-  Bell,
+  Inbox,
   Trophy,
   MessageSquareQuote,
   Lock,
@@ -26,6 +26,12 @@ import {
   GraduationCap,
   BookmarkCheck,
   BookOpen,
+  Share2,
+  Gift,
+  Cake,
+  FileText,
+  Megaphone,
+  QrCode,
 } from 'lucide-react';
 import {
   ID_TYPES,
@@ -44,7 +50,12 @@ import {
   uid,
 } from '../lib/constants';
 import { getResidentFinancials } from '../lib/ledger';
-import { getResidentSemesterStayDetails } from '../lib/awards';
+import {
+  getAwardsDeadlineInfo,
+  getEffectiveAwardCategories,
+  getReleasedAwardWinners,
+  getResidentSemesterStayDetails,
+} from '../lib/awards';
 import { getLatePaymentStatus } from '../lib/paymentTimeframes';
 import {
   computeNextSemesterDraft,
@@ -60,6 +71,7 @@ import type {
   Payment,
   PaymentMethod,
   PaymentPurpose,
+  PortalMessage,
   SyncOutcome,
 } from '../types';
 import { CustomizationPanel } from './CustomizationPanel';
@@ -71,11 +83,23 @@ import {
 import { ResidentInventoryView } from './ResidentInventoryView';
 import { PlannerView } from './PlannerView';
 import { ResidentAwardsPortalView } from './ResidentAwardsPortalView';
-import { NotificationBellButton, NotificationsPanel } from './NotificationsCenter';
+import { NoticeboardView } from './NoticeboardView';
+import { AwardsTickerBanner } from './AwardsTickerBanner';
+import { ShareableAwardModal, type ShareableAwardPayload } from './ShareableAwardModal';
+import { SponsorStatementModal } from './SponsorStatementModal';
+import { ReferFriendCard } from './ReferFriendCard';
+import { ShowcaseView } from './ShowcaseView';
+import { VisitorPassesView } from './VisitorPassesView';
+import {
+  NotificationBellButton,
+  NotificationsPanel,
+  type SendPortalMessageInput,
+} from './NotificationsCenter';
 import {
   DEFAULT_NOTIFICATION_PREFS,
   deliverBrowserNotification,
   generateRoleNotifications,
+  isBirthdayOnDate,
   loadNotificationPrefs,
   registerCurrentDevice,
 } from '../lib/notifications';
@@ -86,6 +110,7 @@ import { BannerSlideshow } from './BannerSlideshow';
 import { RoomReservationModal } from './RoomReservationModal';
 import { FunctionGuideModal } from './FunctionGuideModal';
 import {
+  BackButton,
   BrandLogo,
   Button,
   EmptyState,
@@ -96,6 +121,7 @@ import {
   StatusLabel,
   inputCls,
 } from './ui';
+import { triggerConfetti } from '../lib/celebrate';
 
 type ResTab =
   | 'home'
@@ -104,11 +130,29 @@ type ResTab =
   | 'inventory'
   | 'planner'
   | 'awards'
+  | 'visitors'
+  | 'noticeboard'
   | 'notifications'
   | 'receipts'
   | 'profile'
   | 'customize'
   | 'more';
+
+export const resTabLabels: Record<ResTab, string> = {
+  home: 'Home',
+  payments: 'Rentals',
+  damages: 'Damages',
+  inventory: 'Inventory & Repairs',
+  planner: 'My Planner',
+  awards: 'Awards & Feedback',
+  visitors: 'Visitor Pass',
+  noticeboard: 'Noticeboard',
+  notifications: 'Inbox',
+  receipts: 'Receipts',
+  profile: 'Profile',
+  customize: 'Customize',
+  more: 'More Options',
+};
 
 interface ResidentPortalProps {
   state: HostelState;
@@ -121,6 +165,7 @@ interface ResidentPortalProps {
   onSignOut: () => void;
   notify: (msg: string, tone?: 'info' | 'success' | 'error') => void;
   syncState?: CloudSyncState;
+  cloudUid?: string | null;
   cloudEmail?: string | null;
   pendingSyncCount?: number;
   conflictCount?: number;
@@ -140,6 +185,7 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
   onSignOut,
   notify,
   syncState = 'local',
+  cloudUid = null,
   cloudEmail,
   pendingSyncCount = 0,
   conflictCount = 0,
@@ -148,9 +194,32 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
   sampleMode = false,
 }) => {
   const resident = state.students.find((s) => s.id === residentId);
-  const [tab, setTab] = useState<ResTab>('home');
+  const [tab, rawSetTab] = useState<ResTab>('home');
+  const [tabHistory, setTabHistory] = useState<ResTab[]>([]);
+
+  const setTab = (newTab: ResTab) => {
+    rawSetTab((prevTab) => {
+      if (newTab !== prevTab) {
+        setTabHistory((h) => [...h.slice(-25), prevTab]);
+      }
+      return newTab;
+    });
+  };
+
+  const handleBack = () => {
+    if (tabHistory.length > 0) {
+      const prev = tabHistory[tabHistory.length - 1];
+      setTabHistory((h) => h.slice(0, -1));
+      rawSetTab(prev);
+    } else {
+      rawSetTab('home');
+    }
+  };
   const [inventoryAutoOpen, setInventoryAutoOpen] = useState<'check_in' | 'check_out' | null>(null);
   const [awardsSubTab, setAwardsSubTab] = useState<'awards' | 'review'>('awards');
+  const [awardsInitialCatId, setAwardsInitialCatId] = useState<string | undefined>(undefined);
+  const [shareAwardPayload, setShareAwardPayload] = useState<ShareableAwardPayload | null>(null);
+  const [showcasePreviewOpen, setShowcasePreviewOpen] = useState(false);
   const [damagePopupOpen, setDamagePopupOpen] = useState(false);
   const [damagePopupShown, setDamagePopupShown] = useState(false);
   const [payModal, setPayModal] = useState<PaymentPurpose | null>(null);
@@ -164,6 +233,7 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
   const [receiptPayment, setReceiptPayment] = useState<Payment | null>(null);
   const [showReservationModal, setShowReservationModal] = useState(false);
   const [showGuideModal, setShowGuideModal] = useState(false);
+  const [sponsorStatementOpen, setSponsorStatementOpen] = useState(false);
 
   // Forced password change / manual password change
   const [oldPw, setOldPw] = useState('');
@@ -179,6 +249,14 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
 
   // Action saving states
   const [savingAction, setSavingAction] = useState(false);
+
+  // Digital hostel rules & lease agreement acceptance state
+  const [leaseQuietHours, setLeaseQuietHours] = useState(false);
+  const [leaseCurfew, setLeaseCurfew] = useState(false);
+  const [leaseGuestLiability, setLeaseGuestLiability] = useState(false);
+  const [leaseFireSafety, setLeaseFireSafety] = useState(false);
+  const [leaseSignatureName, setLeaseSignatureName] = useState(resident?.name || '');
+  const [leaseError, setLeaseError] = useState('');
 
   // Departure notice
   const [leaveDate, setLeaveDate] = useState('');
@@ -215,6 +293,46 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
     };
   };
 
+  const broadcastStorageKey = `tncty_read_broadcasts_${residentId}`;
+  const [readBroadcastIds, setReadBroadcastIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(`tncty_read_broadcasts_${residentId}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((x): x is string => typeof x === 'string')
+        : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(broadcastStorageKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setReadBroadcastIds(
+        Array.isArray(parsed)
+          ? parsed.filter((x): x is string => typeof x === 'string')
+          : []
+      );
+    } catch {
+      setReadBroadcastIds([]);
+    }
+  }, [broadcastStorageKey]);
+
+  const handleMarkBroadcastRead = (msgId: string) => {
+    setReadBroadcastIds((prev) => {
+      if (prev.includes(msgId)) return prev;
+      const next = [...prev.slice(-199), msgId];
+      try {
+        localStorage.setItem(broadcastStorageKey, JSON.stringify(next));
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
+
   const myNotifications = useMemo(
     () =>
       (state.notifications || []).filter(
@@ -228,6 +346,91 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
     () => myNotifications.filter((n) => !n.read).length,
     [myNotifications]
   );
+
+  const myPortalMessages = useMemo(() => {
+    const resEmail = (resident?.email || cloudEmail || '').toLowerCase();
+    return (state.portalMessages || []).filter((m) => {
+      if (m.recipientRole === 'all_residents') return true;
+      if (!resident) return false;
+      return (
+        m.sid === resident.id ||
+        m.senderSid === resident.id ||
+        (resident.ownerUid && m.ownerUid === resident.ownerUid) ||
+        (resEmail && m.ownerEmail && m.ownerEmail.toLowerCase() === resEmail)
+      );
+    });
+  }, [state.portalMessages, resident, cloudEmail]);
+
+  const unreadMsgCount = useMemo(() => {
+    const readSet = new Set(readBroadcastIds);
+    return myPortalMessages.filter((m) => {
+      if (m.recipientRole === 'all_residents') return !readSet.has(m.id);
+      return m.recipientRole === 'resident' && !m.readByResident;
+    }).length;
+  }, [myPortalMessages, readBroadcastIds]);
+
+  const unreadInboxCount = unreadNotifCount + unreadMsgCount;
+
+  const handleResidentSendPortalMessage = async (
+    draft: SendPortalMessageInput
+  ): Promise<boolean> => {
+    const cleanSubject = draft.subject.trim().slice(0, 180);
+    const cleanBody = draft.body.trim().slice(0, 2000);
+    if (!cleanSubject || !cleanBody) return false;
+
+    const cleanId = `msg_${Date.now()}_${uid()}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+    const cleanResSid = residentId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const cleanThreadId = (draft.threadId || `thread_${cleanResSid}_${uid()}`)
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 128);
+    const cleanEmail = (cloudEmail || resident?.email || '').trim().toLowerCase();
+    const nowIso = new Date().toISOString();
+
+    const newMsg: PortalMessage = {
+      id: cleanId,
+      threadId: cleanThreadId,
+      senderRole: 'resident',
+      senderName: (resident?.name || 'Resident').trim().slice(0, 140) || 'Resident',
+      senderSid: residentId.slice(0, 32),
+      ...(resident?.ownerUid
+        ? { senderUid: resident.ownerUid, ownerUid: resident.ownerUid }
+        : {}),
+      ...(cleanEmail ? { ownerEmail: cleanEmail } : {}),
+      recipientRole: 'admin',
+      sid: residentId.slice(0, 128),
+      kind: 'message',
+      topic: draft.topic || 'Direct Message',
+      subject: cleanSubject,
+      body: cleanBody,
+      readByAdmin: false,
+      readByResident: true,
+      createdAt: nowIso,
+    };
+
+    const outcome = await runSyncedMutation((d) => {
+      d.portalMessages = [...(d.portalMessages || []), newMsg];
+    });
+    if (!outcome.localOk) {
+      notify('Could not send message. Please try again.', 'error');
+      return false;
+    }
+    notify(
+      outcome.cloudStatus === 'synced'
+        ? 'Message sent to Hostel Management.'
+        : 'Message saved and queued for cloud sync.',
+      outcome.cloudStatus === 'synced' ? 'success' : 'info'
+    );
+    return true;
+  };
+
+  const handleResidentMarkMessageRead = (id: string) => {
+    void runSyncedMutation((d) => {
+      const target = (d.portalMessages || []).find((m) => m.id === id);
+      if (target && target.recipientRole === 'resident' && !target.readByResident) {
+        target.readByResident = true;
+      }
+    });
+  };
 
   const triggerResidentNotificationCheck = () => {
     if (!resident || !notifPrefs.inAppEnabled) return;
@@ -252,11 +455,15 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
     }
   };
 
+  const residentPlanTimeframesKey = JSON.stringify(state.cfg.planTimeframes || null);
+
   useEffect(() => {
     triggerResidentNotificationCheck();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     resident?.id,
+    resident?.dob,
+    state.students.length,
     state.pays.length,
     state.pend.length,
     state.dmg.length,
@@ -265,7 +472,7 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
     state.inventoryInspections?.length,
     state.maintenanceTasks?.length,
     state.cfg.lead,
-    state.cfg.planTimeframes,
+    residentPlanTimeframesKey,
   ]);
 
   const fin = useMemo(
@@ -446,6 +653,7 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
       });
       if (outcome.localOk) {
         setPayModal(null);
+        triggerConfetti();
         notify(
           outcome.cloudStatus === 'synced'
             ? 'Payment proof submitted and synced to cloud. Waiting for administrator verification.'
@@ -668,25 +876,180 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
   }
 
   if (!termsAccepted) {
+    const curfewDisplay = state.cfg.visitorCurfewTime || '21:00';
+    const allObligationsChecked =
+      leaseQuietHours && leaseCurfew && leaseGuestLiability && leaseFireSafety;
+    const canSign = allObligationsChecked && leaseSignatureName.trim().length >= 2;
+
+    const handleSignLease = async () => {
+      setLeaseError('');
+      if (!allObligationsChecked) {
+        setLeaseError('Please check all security, curfew, and rules obligations below to proceed.');
+        return;
+      }
+      if (leaseSignatureName.trim().length < 2) {
+        setLeaseError('Please type your full legal name as your digital signature.');
+        return;
+      }
+      setSavingAction(true);
+      try {
+        const outcome = await runSyncedMutation((d) => {
+          const target = d.students.find((x) => x.id === resident.id);
+          if (target) {
+            target.terms = {
+              v: d.cfg.termsV,
+              at: new Date().toISOString(),
+            };
+            d.log.push({
+              t: new Date().toISOString(),
+              m: `Residential Lease & Hostel Rules Agreement v${d.cfg.termsV} digitally signed by ${leaseSignatureName.trim()} (${target.name})`,
+              actor: target.name,
+              cat: 'Resident',
+            });
+          }
+        });
+        if (outcome.localOk) {
+          notify(
+            outcome.cloudStatus === 'synced'
+              ? 'Agreement signed and verified. Welcome to your resident portal.'
+              : outcome.cloudStatus === 'queued'
+                ? 'Agreement signed and queued to sync when online.'
+                : 'Agreement signed on this device.',
+            outcome.cloudStatus === 'synced' ? 'success' : 'info'
+          );
+        }
+      } finally {
+        setSavingAction(false);
+      }
+    };
+
     return (
-      <div className="min-h-screen bg-[var(--ui-canvas)] text-[var(--ui-ink)] flex items-center justify-center p-4">
-        <div className="w-full max-w-xl bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-6 space-y-4">
-          <div className="flex items-center gap-3">
-            <div className="bg-white rounded-xl p-1.5 border border-[var(--ui-border)] shrink-0">
+      <div className="min-h-screen bg-[var(--ui-canvas)] text-[var(--ui-ink)] flex items-center justify-center p-4 py-8">
+        <div className="w-full max-w-2xl bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-2xl p-6 sm:p-8 space-y-6 shadow-2xl">
+          {/* Header */}
+          <div className="flex items-start gap-4">
+            <div className="bg-white rounded-xl p-2 border border-[var(--ui-border)] shrink-0 shadow-sm">
               <BrandLogo className="h-10 w-auto" />
             </div>
-            <div>
-              <h2 className="text-lg font-bold text-[var(--ui-heading)]">
-                Hostel rules & rental terms
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#EAF5F0] dark:bg-[#132E24] text-[#287B58] dark:text-[#7AD3A8]">
+                Official Check-In Requirement
+              </div>
+              <h2 className="text-xl font-bold font-display text-[var(--ui-heading)]">
+                Hostel Rules &amp; Residential Lease Acceptance
               </h2>
               <p className="text-xs text-[var(--ui-muted)]">
-                Version {state.cfg.termsV} · Published {state.cfg.termsPublishedAt}
+                Version {state.cfg.termsV} · Published {state.cfg.termsPublishedAt} · Required before room &amp; gate access
               </p>
             </div>
           </div>
-          <div className="rounded-lg bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)] p-4 text-sm text-[var(--ui-ink)] leading-relaxed whitespace-pre-wrap max-h-80 overflow-y-auto">
-            {state.cfg.terms}
+
+          {/* Core Obligations Checklist */}
+          <div className="space-y-3">
+            <div className="text-xs font-bold uppercase tracking-wider text-[var(--ui-heading)]">
+              Key Security, Curfew &amp; Conduct Obligations
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 text-xs">
+              <label className="flex items-start gap-3 p-3 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-subtle)] hover:bg-[var(--ui-surface-hover)] cursor-pointer transition-colors">
+                <input
+                  type="checkbox"
+                  checked={leaseQuietHours}
+                  onChange={(e) => setLeaseQuietHours(e.target.checked)}
+                  className="mt-0.5 rounded border-[var(--ui-border)] text-[var(--ui-accent)] focus:ring-[var(--ui-accent)]"
+                />
+                <div className="space-y-0.5">
+                  <span className="font-semibold text-[var(--ui-heading)]">Quiet Hours &amp; Courtesy</span>
+                  <p className="text-[var(--ui-muted)] leading-relaxed">
+                    I agree to strictly observe quiet hours from 22:00 to 06:00 and will avoid disruptive noise, loud speakers, or unauthorized gatherings.
+                  </p>
+                </div>
+              </label>
+
+              <label className="flex items-start gap-3 p-3 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-subtle)] hover:bg-[var(--ui-surface-hover)] cursor-pointer transition-colors">
+                <input
+                  type="checkbox"
+                  checked={leaseCurfew}
+                  onChange={(e) => setLeaseCurfew(e.target.checked)}
+                  className="mt-0.5 rounded border-[var(--ui-border)] text-[var(--ui-accent)] focus:ring-[var(--ui-accent)]"
+                />
+                <div className="space-y-0.5">
+                  <span className="font-semibold text-[var(--ui-heading)]">Visitor Curfew &amp; Gate QR Checkpoint</span>
+                  <p className="text-[var(--ui-muted)] leading-relaxed">
+                    I will generate a one-off QR pass for every visitor and ensure all outside guests depart the premises before the {curfewDisplay} closing curfew. Unauthorized overnight guests are strictly prohibited.
+                  </p>
+                </div>
+              </label>
+
+              <label className="flex items-start gap-3 p-3 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-subtle)] hover:bg-[var(--ui-surface-hover)] cursor-pointer transition-colors">
+                <input
+                  type="checkbox"
+                  checked={leaseGuestLiability}
+                  onChange={(e) => setLeaseGuestLiability(e.target.checked)}
+                  className="mt-0.5 rounded border-[var(--ui-border)] text-[var(--ui-accent)] focus:ring-[var(--ui-accent)]"
+                />
+                <div className="space-y-0.5">
+                  <span className="font-semibold text-[var(--ui-heading)]">Host Personal Responsibility</span>
+                  <p className="text-[var(--ui-muted)] leading-relaxed">
+                    I accept sole personal and financial liability for all actions, conduct, gate overstays, and damages caused by any visitor or guest I authorize.
+                  </p>
+                </div>
+              </label>
+
+              <label className="flex items-start gap-3 p-3 rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-subtle)] hover:bg-[var(--ui-surface-hover)] cursor-pointer transition-colors">
+                <input
+                  type="checkbox"
+                  checked={leaseFireSafety}
+                  onChange={(e) => setLeaseFireSafety(e.target.checked)}
+                  className="mt-0.5 rounded border-[var(--ui-border)] text-[var(--ui-accent)] focus:ring-[var(--ui-accent)]"
+                />
+                <div className="space-y-0.5">
+                  <span className="font-semibold text-[var(--ui-heading)]">Fire Safety &amp; Damage Liability</span>
+                  <p className="text-[var(--ui-muted)] leading-relaxed">
+                    I agree to adhere to fire safety regulations (no open flames, candles, or unauthorized high-draw appliances) and accept financial responsibility for damage to room fixtures or hostel property.
+                  </p>
+                </div>
+              </label>
+            </div>
           </div>
+
+          {/* Full Agreement Text */}
+          <div className="space-y-1.5">
+            <div className="text-xs font-semibold text-[var(--ui-muted)]">
+              Full Residential Lease Terms &amp; Conditions:
+            </div>
+            <div className="rounded-xl bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)] p-4 text-xs text-[var(--ui-ink)] leading-relaxed whitespace-pre-wrap max-h-52 overflow-y-auto font-mono">
+              {state.cfg.terms}
+            </div>
+          </div>
+
+          {/* Digital Signature */}
+          <div className="rounded-xl border border-[var(--ui-border)] bg-[var(--ui-surface-subtle)] p-4 space-y-3">
+            <div className="text-xs font-bold text-[var(--ui-heading)] uppercase tracking-wider">
+              Digital Signature Confirmation
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-[var(--ui-ink)]">
+                Type your Full Legal Name to digitally execute this agreement:
+              </label>
+              <input
+                value={leaseSignatureName}
+                onChange={(e) => setLeaseSignatureName(e.target.value)}
+                placeholder="Full Legal Name"
+                className={`${inputCls} font-semibold`}
+              />
+            </div>
+            <div className="text-[11px] text-[var(--ui-muted)] flex items-center justify-between">
+              <span>Date: {today()}</span>
+              <span>Account: {resident.name} ({resident.un})</span>
+            </div>
+          </div>
+
+          {leaseError && (
+            <div className="rounded-xl bg-[#FAE9E8] dark:bg-[#3B1E1D] border border-[#B84B46]/30 text-[#8B2E29] dark:text-[#F4A5A1] text-xs px-4 py-2.5">
+              {leaseError}
+            </div>
+          )}
+
           {pwSyncNotice && (
             <div
               className={`rounded-lg border px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2 ${
@@ -711,48 +1074,19 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
               )}
             </div>
           )}
-          <div className="flex items-center justify-between gap-2">
+
+          <div className="flex items-center justify-between gap-3 pt-2">
             <Button variant="ghost" onClick={onSignOut}>
               Sign out
             </Button>
             <Button
               variant="primary"
-              disabled={savingAction}
-              onClick={async () => {
-                setSavingAction(true);
-                try {
-                  const outcome = await runSyncedMutation((d) => {
-                    const target = d.students.find((x) => x.id === resident.id);
-                    if (target) {
-                      target.terms = {
-                        v: d.cfg.termsV,
-                        at: new Date().toISOString(),
-                      };
-                      d.log.push({
-                        t: new Date().toISOString(),
-                        m: `Terms v${d.cfg.termsV} accepted by ${target.name}`,
-                        actor: target.name,
-                        cat: 'Resident',
-                      });
-                    }
-                  });
-                  if (outcome.localOk) {
-                    notify(
-                      outcome.cloudStatus === 'synced'
-                        ? 'Terms accepted and synced. Welcome to your resident portal.'
-                        : outcome.cloudStatus === 'queued'
-                          ? 'Terms accepted and queued to sync when online.'
-                          : 'Terms accepted on this device.',
-                      outcome.cloudStatus === 'synced' ? 'success' : 'info'
-                    );
-                  }
-                } finally {
-                  setSavingAction(false);
-                }
-              }}
+              disabled={savingAction || !canSign}
+              onClick={() => void handleSignLease()}
+              className="min-h-[44px]"
             >
               <CheckCircle2 className="w-4 h-4" />
-              {savingAction ? 'Saving...' : 'I accept these terms'}
+              {savingAction ? 'Verifying & Signing...' : 'Sign & Accept Residential Agreement'}
             </Button>
           </div>
         </div>
@@ -774,11 +1108,24 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
       icon: <ClipboardCheck className="w-4 h-4" />,
     },
     { id: 'planner', label: 'My Planner', icon: <CalendarDays className="w-4 h-4" /> },
-    { id: 'awards', label: 'Awards & Feedback', icon: <Trophy className="w-4 h-4" /> },
+    { id: 'visitors', label: 'Visitor Pass', icon: <QrCode className="w-4 h-4" /> },
+    { id: 'noticeboard', label: 'Noticeboard', icon: <Megaphone className="w-4 h-4" /> },
+    ...(state.cfg.awardsEnabled || state.cfg.winnersPublished || state.cfg.serviceReviewsEnabled
+      ? [
+          {
+            id: 'awards' as const,
+            label:
+              state.cfg.awardsEnabled || state.cfg.winnersPublished
+                ? 'Awards & Feedback'
+                : 'Hostel Feedback',
+            icon: <Trophy className="w-4 h-4" />,
+          },
+        ]
+      : []),
     {
       id: 'notifications',
-      label: unreadNotifCount > 0 ? `Notifications (${unreadNotifCount})` : 'Notifications',
-      icon: <Bell className="w-4 h-4" />,
+      label: unreadInboxCount > 0 ? `Inbox (${unreadInboxCount})` : 'Inbox',
+      icon: <Inbox className="w-4 h-4" />,
     },
     { id: 'receipts', label: 'Receipts', icon: <ReceiptText className="w-4 h-4" /> },
     { id: 'profile', label: 'Profile', icon: <User className="w-4 h-4" /> },
@@ -789,8 +1136,8 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
   return (
     <div className="min-h-screen bg-[var(--ui-canvas)] text-[var(--ui-ink)] flex">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col w-60 shrink-0 bg-[var(--ui-sidebar)] text-[var(--ui-sidebar-text)] sticky top-0 h-screen border-r border-white/10 no-print">
-        <div className="p-5 border-b border-white/10 flex items-center gap-3">
+      <aside className="hidden lg:flex lg:flex-col w-60 shrink-0 bg-[var(--ui-sidebar)] text-[var(--ui-sidebar-text)] sticky top-0 h-screen overflow-y-auto sidebar-scroll border-r border-white/10 no-print">
+        <div className="px-4 py-4 border-b border-white/10 flex items-center gap-3 shrink-0">
           <div className="bg-white rounded-lg p-1.5 shrink-0">
             <BrandLogo className="h-8 w-auto" />
           </div>
@@ -803,7 +1150,10 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
             </div>
           </div>
         </div>
-        <nav className="flex-1 p-3 space-y-1">
+        <nav
+          aria-label="Resident navigation"
+          className="flex-1 px-2.5 py-2.5 space-y-0.5"
+        >
           {navItems.map((item) => {
             const active = tab === item.id;
             return (
@@ -811,22 +1161,27 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition-all cursor-pointer relative ${
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium leading-5 transition-colors cursor-pointer relative text-left ${
                   active
                     ? 'bg-white/14 text-[var(--ui-sidebar-text)]'
                     : 'text-[var(--ui-sidebar-muted)] hover:bg-[var(--ui-sidebar-hover)] hover:text-[var(--ui-sidebar-text)]'
                 }`}
               >
                 {active && (
-                  <span className="absolute left-0 top-2 bottom-2 w-1 rounded-r bg-[var(--ui-secondary)]" />
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r bg-[var(--ui-secondary)]"
+                  />
                 )}
-                {item.icon}
-                <span>{item.label}</span>
+                <span className="shrink-0 flex items-center justify-center">
+                  {item.icon}
+                </span>
+                <span className="truncate">{item.label}</span>
               </button>
             );
           })}
         </nav>
-        <div className="p-4 border-t border-white/10 space-y-2.5">
+        <div className="p-3 border-t border-white/10 space-y-2 shrink-0">
           <CloudStatusBadge
             syncState={syncState}
             cloudEmail={cloudEmail}
@@ -841,9 +1196,9 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
               type="button"
               disabled={connectingGoogle}
               onClick={handleLinkGoogleNow}
-              className="w-full flex items-center justify-center gap-2 rounded-lg bg-white/10 border border-white/20 px-3 py-2 text-xs font-medium hover:bg-white/18 transition-colors cursor-pointer"
+              className="w-full flex items-center justify-center gap-2 rounded-lg bg-white/10 border border-white/20 px-3 py-1.5 text-xs font-medium hover:bg-white/18 transition-colors cursor-pointer"
             >
-              <Cloud className="w-3.5 h-3.5" />
+              <Cloud className="w-3.5 h-3.5 shrink-0" />
               {connectingGoogle ? 'Connecting...' : 'Connect Google sync'}
             </button>
           )}
@@ -851,9 +1206,9 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
           <button
             type="button"
             onClick={onSignOut}
-            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-[var(--ui-sidebar-muted)] hover:bg-[var(--ui-sidebar-hover)] hover:text-[var(--ui-sidebar-text)] cursor-pointer"
+            className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-xs font-medium text-[var(--ui-sidebar-muted)] hover:bg-[var(--ui-sidebar-hover)] hover:text-[var(--ui-sidebar-text)] cursor-pointer"
           >
-            <LogOut className="w-4 h-4" />
+            <LogOut className="w-4 h-4 shrink-0" />
             {sampleMode ? 'Exit sample' : 'Sign out'}
           </button>
         </div>
@@ -874,6 +1229,15 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
               className="!border-white/20 !bg-[#E7F2F0] !text-[#103F3D]"
             />
           </button>
+
+          {(tab !== 'home' || tabHistory.length > 0) && (
+            <BackButton
+              onClick={handleBack}
+              variant="dark"
+              label="Back"
+              className="shrink-0"
+            />
+          )}
 
           <button
             type="button"
@@ -922,7 +1286,7 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
             </div>
             <NotificationBellButton
               variant="brand"
-              unreadCount={unreadNotifCount}
+              unreadCount={unreadInboxCount}
               onClick={() => setTab('notifications')}
             />
             <button
@@ -951,9 +1315,9 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                 },
                 {
                   id: 'notifications',
-                  label: 'Notifications',
-                  icon: <Bell className="w-4 h-4 shrink-0" />,
-                  badge: unreadNotifCount,
+                  label: 'Inbox',
+                  icon: <Inbox className="w-4 h-4 shrink-0" />,
+                  badge: unreadInboxCount,
                   onClick: () => setTab('notifications'),
                 },
                 {
@@ -1030,6 +1394,23 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
         </div>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-10 max-w-5xl w-full mx-auto">
+          {/* Top navigation Back button bar */}
+          {(tab !== 'home' || tabHistory.length > 0) && (
+            <div className="mb-4 flex items-center justify-between gap-3 animate-slide-left no-print">
+              <BackButton
+                onClick={handleBack}
+                label={
+                  tabHistory.length > 0
+                    ? `Back to ${resTabLabels[tabHistory[tabHistory.length - 1]] || 'Home'}`
+                    : 'Back to Home'
+                }
+              />
+              <span className="text-xs text-[var(--ui-muted)] font-medium hidden sm:inline">
+                Viewing {resTabLabels[tab] || tab}
+              </span>
+            </div>
+          )}
+
           {/* HOME */}
           {tab === 'home' && (
             <div className="space-y-4 sm:space-y-5 animate-view-in">
@@ -1052,6 +1433,44 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                   }
                 }}
               />
+
+              {/* Celebratory Happy Birthday Card on Resident's Birthday */}
+              {isBirthdayOnDate(resident.dob, today()) && (
+                <div className="rounded-2xl border border-[#C6A15B]/70 bg-gradient-to-r from-[#092927] via-[#124B45] to-[#0D3835] text-white p-4 sm:p-5 shadow-md flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                    <div className="w-11 h-11 rounded-2xl bg-[#C6A15B]/25 border border-[#F5D06B]/60 flex items-center justify-center shrink-0 text-[#F5D06B]">
+                      <Cake className="w-6 h-6" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold uppercase tracking-wider text-[#F5D06B]">
+                        🎉 Birthday Celebration · {state.cfg.name || 'TENACITY Hostel'}
+                      </div>
+                      <h3 className="text-base font-extrabold text-white mt-0.5">
+                        Happy Birthday, {getPreferredFirstName(resident)}!
+                      </h3>
+                      <p className="text-xs text-white/85 mt-1 leading-relaxed">
+                        Wishing you a joyful birthday filled with health, success, and great memories at {state.cfg.shortName || 'TNCTY'}!
+                      </p>
+                    </div>
+                  </div>
+                  <Button variant="gold" size="sm" onClick={() => setTab('planner')}>
+                    View in Planner
+                  </Button>
+                </div>
+              )}
+
+              {/* Live Awards Categories & Nomination Countdown Ticker Banner (only when active) */}
+              {Boolean(state.cfg.awardsEnabled || state.cfg.winnersPublished) && (
+                <AwardsTickerBanner
+                  state={state}
+                  residentId={resident.id}
+                  onOpenAwards={(catId) => {
+                    setAwardsSubTab('awards');
+                    setAwardsInitialCatId(catId);
+                    setTab('awards');
+                  }}
+                />
+              )}
 
               {/* Academic Year Confirmation Prompt (protects repeating students before cohort tags show) */}
               {resident.yearConfirmationPending && (() => {
@@ -1197,6 +1616,20 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                       },
                     },
                     {
+                      id: 'visitors',
+                      label: 'Visitor Pass',
+                      icon: <QrCode className="w-5 h-5" />,
+                      tone: 'bg-[var(--ui-accent-soft)] text-[var(--ui-accent)]',
+                      onClick: () => setTab('visitors'),
+                    },
+                    {
+                      id: 'noticeboard',
+                      label: 'Noticeboard',
+                      icon: <Megaphone className="w-5 h-5" />,
+                      tone: 'bg-[#E6F2F4] text-[#1A636E] dark:bg-[#143339] dark:text-[#7FD1DC]',
+                      onClick: () => setTab('noticeboard'),
+                    },
+                    {
                       id: 'damages',
                       label: 'Damages',
                       icon: <AlertTriangle className="w-5 h-5" />,
@@ -1255,7 +1688,7 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                 <button
                   type="button"
                   onClick={() => (fin.outstandingBalance > 0 ? openSubmitPay('rent') : setTab('payments'))}
-                  className="w-full bg-[var(--ui-surface)] border border-[var(--ui-border)] hover:border-[var(--ui-accent)] rounded-2xl px-4 py-3.5 flex items-center gap-3.5 text-left transition-all shadow-[0_4px_18px_-14px_rgba(16,63,61,0.2)] cursor-pointer active:scale-[0.99]"
+                  className="w-full bg-[var(--ui-surface)] border border-[var(--ui-border)] hover:border-[var(--ui-accent)] rounded-2xl px-4 py-3.5 flex items-center gap-3.5 text-left transition-[transform,border-color] duration-150 shadow-[0_4px_18px_-14px_rgba(16,63,61,0.2)] cursor-pointer active:scale-[0.99]"
                 >
                   <div className="w-11 h-11 rounded-xl bg-[var(--ui-accent-soft)] text-[var(--ui-accent)] flex items-center justify-center shrink-0">
                     <Wallet className="w-5 h-5" />
@@ -1283,7 +1716,7 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                 <button
                   type="button"
                   onClick={() => setTab('damages')}
-                  className="w-full bg-[var(--ui-surface)] border border-[var(--ui-border)] hover:border-[var(--ui-accent)] rounded-2xl px-4 py-3.5 flex items-center gap-3.5 text-left transition-all shadow-[0_4px_18px_-14px_rgba(16,63,61,0.2)] cursor-pointer active:scale-[0.99]"
+                  className="w-full bg-[var(--ui-surface)] border border-[var(--ui-border)] hover:border-[var(--ui-accent)] rounded-2xl px-4 py-3.5 flex items-center gap-3.5 text-left transition-[transform,border-color] duration-150 shadow-[0_4px_18px_-14px_rgba(16,63,61,0.2)] cursor-pointer active:scale-[0.99]"
                 >
                   <div
                     className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
@@ -1320,7 +1753,7 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                     setInventoryAutoOpen('check_out');
                     setTab('inventory');
                   }}
-                  className="w-full bg-[var(--ui-surface)] border border-[var(--ui-border)] hover:border-[var(--ui-accent)] rounded-2xl px-4 py-3.5 flex items-center gap-3.5 text-left transition-all shadow-[0_4px_18px_-14px_rgba(16,63,61,0.2)] cursor-pointer active:scale-[0.99]"
+                  className="w-full bg-[var(--ui-surface)] border border-[var(--ui-border)] hover:border-[var(--ui-accent)] rounded-2xl px-4 py-3.5 flex items-center gap-3.5 text-left transition-[transform,border-color] duration-150 shadow-[0_4px_18px_-14px_rgba(16,63,61,0.2)] cursor-pointer active:scale-[0.99]"
                 >
                   <div className="w-11 h-11 rounded-xl bg-[#FAF3E4] text-[#8F7030] dark:bg-[#3A2B12] dark:text-[#F4C46B] flex items-center justify-center shrink-0">
                     <DoorOpen className="w-5 h-5" />
@@ -1364,7 +1797,7 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
               )}
 
               {(() => {
-                const myWins = (state.awardWinners || []).filter(
+                const myWins = getReleasedAwardWinners(state).filter(
                   (w) => w.nomineeSid === resident.id
                 );
                 if (myWins.length === 0) return null;
@@ -1389,35 +1822,99 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                           </div>
                         </div>
                       </div>
-                      <Button
-                        variant="gold"
-                        size="sm"
-                        onClick={() => {
-                          setAwardsSubTab('awards');
-                          setTab('awards');
-                        }}
-                      >
-                        <Trophy className="w-3.5 h-3.5" />
-                        View Award &amp; Honours
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          variant="gold"
+                          size="sm"
+                          onClick={() =>
+                            setShareAwardPayload({
+                              mode: 'winner',
+                              categoryId: myWins[0].categoryId,
+                              categoryTitle: myWins[0].categoryTitle,
+                              categoryIcon: myWins[0].categoryIcon,
+                              residentName: resident.name || myWins[0].nomineeName,
+                              residentRoom:
+                                (room && room.name) || myWins[0].nomineeRoom,
+                              residentPhoto: resident.photo || myWins[0].nomineePhoto,
+                              voteCount: myWins[0].voteCount,
+                              votePercent: myWins[0].votePercent,
+                              semesterLabel: myWins[0].semesterLabel || state.cfg.sem,
+                              congratsMessage: myWins[0].congratsMessage,
+                              prizeMessage: myWins[0].prizeMessage,
+                            })
+                          }
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          Share Award Card
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => {
+                            setAwardsSubTab('awards');
+                            setAwardsInitialCatId(undefined);
+                            setTab('awards');
+                          }}
+                        >
+                          <Trophy className="w-3.5 h-3.5" />
+                          View Honours
+                        </Button>
+                      </div>
                     </div>
                     <div className="space-y-2">
                       {myWins.map((win) => (
                         <div
                           key={win.id}
-                          className="rounded-xl bg-white/85 dark:bg-slate-900/70 border border-amber-300/70 dark:border-amber-700/50 px-3.5 py-2.5 text-xs space-y-1"
+                          className="rounded-xl bg-white/85 dark:bg-slate-900/70 border border-amber-300/70 dark:border-amber-700/50 px-3.5 py-2.5 text-xs space-y-1.5"
                         >
-                          <div className="font-bold text-[var(--ui-heading)] flex items-center justify-between gap-2">
+                          <div className="font-bold text-[var(--ui-heading)] flex flex-wrap items-center justify-between gap-2">
                             <span>
                               {win.categoryIcon || '🏆'} {win.categoryTitle}
                             </span>
-                            <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                              {win.voteCount} {win.voteCount === 1 ? 'vote' : 'votes'} ({win.votePercent}%)
-                            </span>
+                            <div className="flex items-center gap-2">
+                              <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                {win.voteCount} {win.voteCount === 1 ? 'vote' : 'votes'} ({win.votePercent}%)
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setShareAwardPayload({
+                                    mode: 'winner',
+                                    categoryId: win.categoryId,
+                                    categoryTitle: win.categoryTitle,
+                                    categoryIcon: win.categoryIcon,
+                                    residentName: resident.name || win.nomineeName,
+                                    residentRoom:
+                                      (room && room.name) || win.nomineeRoom,
+                                    residentPhoto: resident.photo || win.nomineePhoto,
+                                    voteCount: win.voteCount,
+                                    votePercent: win.votePercent,
+                                    semesterLabel: win.semesterLabel || state.cfg.sem,
+                                    congratsMessage: win.congratsMessage,
+                                    prizeMessage: win.prizeMessage,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8F7030] dark:text-[#F4C46B] hover:underline cursor-pointer"
+                              >
+                                <Share2 className="w-3 h-3" />
+                                Share
+                              </button>
+                            </div>
                           </div>
                           <p className="text-[var(--ui-ink)] leading-relaxed">
                             {win.congratsMessage}
                           </p>
+                          {win.prizeMessage?.trim() && (
+                            <div className="mt-1.5 rounded-lg border border-amber-300/80 dark:border-amber-700/60 bg-amber-50/80 dark:bg-amber-950/40 px-2.5 py-2 space-y-0.5">
+                              <div className="font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-1.5 text-[11px]">
+                                <Gift className="w-3.5 h-3.5 shrink-0" />
+                                Award / Prize Details (Separate from Card)
+                              </div>
+                              <p className="text-[11px] text-[var(--ui-ink)] leading-relaxed">
+                                {win.prizeMessage}
+                              </p>
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -1730,7 +2227,7 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                           key={p.id}
                           type="button"
                           onClick={() => setReceiptPayment(p)}
-                          className="w-full bg-[var(--ui-surface)] border border-[var(--ui-border)] hover:border-[var(--ui-accent)] rounded-2xl px-4 py-3 flex items-center justify-between gap-3 text-left transition-all cursor-pointer"
+                          className="w-full bg-[var(--ui-surface)] border border-[var(--ui-border)] hover:border-[var(--ui-accent)] rounded-2xl px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors duration-150 cursor-pointer"
                         >
                           <div className="min-w-0">
                             <div className="text-sm font-semibold text-[var(--ui-heading)] truncate">
@@ -1753,113 +2250,131 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
               </div>
 
               {/* End-of-Year Awards Voting & Yearly Service Review Hub (narrated, opens strictly when activated by Administrator) */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-5 flex flex-col justify-between gap-3">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--ui-heading)]">
-                        <Trophy className="w-4 h-4 text-amber-500" />
-                        End-of-Year Awards Voting
-                      </span>
-                      <StatusLabel
-                        tone={
-                          state.cfg.awardsEnabled
-                            ? 'green'
-                            : (state.awardWinners?.length || 0) > 0
-                              ? 'amber'
-                              : 'neutral'
-                        }
-                      >
-                        {state.cfg.awardsEnabled
-                          ? 'Open now'
-                          : (state.awardWinners?.length || 0) > 0
-                            ? 'Winners Published'
-                            : 'Closed'}
-                      </StatusLabel>
-                    </div>
-                    <p className="text-xs text-[var(--ui-muted)] leading-relaxed">
-                      When opened by the administrator in Second Semester, registered residents vote across hostel award categories (e.g. Best Dressed, Best Personality) to honour fellow residents who have stayed 2+ semesters.
-                    </p>
-                  </div>
-                  <div className="pt-1 flex items-center justify-between gap-2">
-                    <Button
-                      variant={
-                        state.cfg.awardsEnabled
-                          ? 'primary'
-                          : (state.awardWinners?.length || 0) > 0
-                            ? 'gold'
-                            : 'secondary'
-                      }
-                      size="sm"
-                      disabled={
-                        !state.cfg.awardsEnabled &&
-                        (state.awardWinners?.length || 0) === 0
-                      }
-                      onClick={() => {
-                        setAwardsSubTab('awards');
-                        setTab('awards');
-                      }}
-                    >
-                      {state.cfg.awardsEnabled ? (
-                        <>
-                          <Trophy className="w-3.5 h-3.5" />
-                          Open Awards Ballot
-                        </>
-                      ) : (state.awardWinners?.length || 0) > 0 ? (
-                        <>
-                          <Trophy className="w-3.5 h-3.5" />
-                          View Winners &amp; Congratulations
-                        </>
-                      ) : (
-                        <>
-                          <Lock className="w-3.5 h-3.5" />
-                          Awaiting Admin Activation
-                        </>
-                      )}
-                    </Button>
-                  </div>
-                </div>
+              {(() => {
+                const awardsDlInfo = getAwardsDeadlineInfo(state.cfg);
+                const awardsOpenNow =
+                  Boolean(state.cfg.awardsEnabled) &&
+                  !awardsDlInfo.expiredByExplicitDeadline;
+                const awardsExpired =
+                  Boolean(state.cfg.awardsEnabled) &&
+                  awardsDlInfo.expiredByExplicitDeadline;
+                const hasReleasedWinners = getReleasedAwardWinners(state).length > 0;
+                const showAwardsCard = Boolean(state.cfg.awardsEnabled || hasReleasedWinners);
+                const showReviewsCard = Boolean(state.cfg.serviceReviewsEnabled);
 
-                <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-5 flex flex-col justify-between gap-3">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--ui-heading)]">
-                        <MessageSquareQuote className="w-4 h-4 text-indigo-500" />
-                        Yearly Hostel Service Review
-                      </span>
-                      <StatusLabel tone={state.cfg.serviceReviewsEnabled ? 'teal' : 'neutral'}>
-                        {state.cfg.serviceReviewsEnabled ? 'Open now' : 'Closed'}
-                      </StatusLabel>
-                    </div>
-                    <p className="text-xs text-[var(--ui-muted)] leading-relaxed">
-                      When activated by the administrator, rate hostel services (WiFi, cleanliness, security, utilities, study spaces &amp; support) and share ideas to make {state.cfg.shortName || 'TNCTY'} a worthwhile home away from home.
-                    </p>
+                if (!showAwardsCard && !showReviewsCard) return null;
+
+                return (
+                  <div
+                    className={`grid grid-cols-1 ${
+                      showAwardsCard && showReviewsCard ? 'md:grid-cols-2' : ''
+                    } gap-4`}
+                  >
+                    {showAwardsCard && (
+                      <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-5 flex flex-col justify-between gap-3">
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--ui-heading)]">
+                              <Trophy className="w-4 h-4 text-amber-500" />
+                              End-of-Year Awards Voting
+                            </span>
+                            <StatusLabel
+                              tone={
+                                awardsOpenNow
+                                  ? 'green'
+                                  : hasReleasedWinners
+                                    ? 'amber'
+                                    : awardsExpired
+                                      ? 'amber'
+                                      : 'neutral'
+                              }
+                            >
+                              {awardsOpenNow
+                                ? 'Open now'
+                                : hasReleasedWinners
+                                  ? 'Winners Released'
+                                  : awardsExpired
+                                    ? 'Awaiting Admin Go-Ahead'
+                                    : 'Closed'}
+                            </StatusLabel>
+                          </div>
+                          <p className="text-xs text-[var(--ui-muted)] leading-relaxed">
+                            {state.cfg.awardsWelcomeMessage?.trim() ||
+                              `Welcome to our annual awards here at ${state.cfg.name || 'TNCTY Hostel'} — vote across hostel award categories to honour fellow residents who have stayed 2+ semesters.`}
+                          </p>
+                        </div>
+                        <div className="pt-1 flex items-center justify-between gap-2">
+                          <Button
+                            variant={
+                              awardsOpenNow
+                                ? 'primary'
+                                : hasReleasedWinners
+                                  ? 'gold'
+                                  : 'secondary'
+                            }
+                            size="sm"
+                            onClick={() => {
+                              setAwardsSubTab('awards');
+                              setAwardsInitialCatId(undefined);
+                              setTab('awards');
+                            }}
+                          >
+                            {awardsOpenNow ? (
+                              <>
+                                <Trophy className="w-3.5 h-3.5" />
+                                Open Awards Ballot
+                              </>
+                            ) : hasReleasedWinners ? (
+                              <>
+                                <Trophy className="w-3.5 h-3.5" />
+                                View Winners &amp; Congratulations
+                              </>
+                            ) : (
+                              <>
+                                <Trophy className="w-3.5 h-3.5" />
+                                {awardsExpired ? 'Awaiting Official Release' : 'Preview Categories'}
+                              </>
+                            )}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+
+                    {showReviewsCard && (
+                      <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-5 flex flex-col justify-between gap-3">
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--ui-heading)]">
+                              <MessageSquareQuote className="w-4 h-4 text-[#17665E] dark:text-[#5EEAD4]" />
+                              Yearly Hostel Service Review
+                            </span>
+                            <StatusLabel tone={state.cfg.serviceReviewsEnabled ? 'teal' : 'neutral'}>
+                              {state.cfg.serviceReviewsEnabled ? 'Open now' : 'Closed'}
+                            </StatusLabel>
+                          </div>
+                          <p className="text-xs text-[var(--ui-muted)] leading-relaxed">
+                            Welcome to our yearly service review — rate WiFi, cleanliness, security, utilities, study spaces &amp; support, and share ideas to keep {state.cfg.shortName || 'TNCTY'} a worthwhile home away from home.
+                          </p>
+                        </div>
+                        <div className="pt-1 flex items-center justify-between gap-2">
+                          <Button
+                            variant={state.cfg.serviceReviewsEnabled ? 'primary' : 'secondary'}
+                            size="sm"
+                            disabled={!state.cfg.serviceReviewsEnabled}
+                            onClick={() => {
+                              setAwardsSubTab('review');
+                              setTab('awards');
+                            }}
+                          >
+                            <MessageSquareQuote className="w-3.5 h-3.5" />
+                            Write Yearly Review
+                          </Button>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                  <div className="pt-1 flex items-center justify-between gap-2">
-                    <Button
-                      variant={state.cfg.serviceReviewsEnabled ? 'primary' : 'secondary'}
-                      size="sm"
-                      disabled={!state.cfg.serviceReviewsEnabled}
-                      onClick={() => {
-                        setAwardsSubTab('review');
-                        setTab('awards');
-                      }}
-                    >
-                      {!state.cfg.serviceReviewsEnabled ? (
-                        <>
-                          <Lock className="w-3.5 h-3.5" />
-                          Awaiting Admin Activation
-                        </>
-                      ) : (
-                        <>
-                          <MessageSquareQuote className="w-3.5 h-3.5" />
-                          Write Yearly Review
-                        </>
-                      )}
-                    </Button>
-                  </div>
-                </div>
-              </div>
+                );
+              })()}
             </div>
           )}
 
@@ -1883,6 +2398,14 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                     Pay damage charge
                   </Button>
                 )}
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setSponsorStatementOpen(true)}
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  Parent / sponsor statement
+                </Button>
               </div>
 
               {(isHolidayMode || semEndingSoon) && reservationFeeRequired > 0 && (
@@ -2090,6 +2613,13 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                 </div>
               )}
 
+              <ReferFriendCard
+                state={state}
+                resident={resident}
+                onPreviewShowcase={() => setShowcasePreviewOpen(true)}
+                notify={notify}
+              />
+
               <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-4 space-y-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--ui-muted)]">
                   Approved payment history
@@ -2203,7 +2733,28 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
 
           {/* RECEIPTS */}
           {tab === 'receipts' && (
-            <div className="space-y-3 animate-view-in">
+            <div className="space-y-4 animate-view-in">
+              <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1 min-w-0 flex-1">
+                  <h3 className="font-display font-semibold text-sm text-[var(--ui-heading)]">
+                    Parent / Sponsor Statement &amp; Receipts Summary
+                  </h3>
+                  <p className="text-xs text-[var(--ui-muted)] leading-relaxed">
+                    Generate a clean PDF, printable semester statement, or revocable read-only link showing your verified official receipts for your parents or sponsors. Private contact details stay hidden.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => setSponsorStatementOpen(true)}
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    Share statement &amp; PDF
+                  </Button>
+                </div>
+              </div>
+
               {myPayments.filter((p) => !p.rev).length === 0 ? (
                 <EmptyState
                   title="No receipts yet"
@@ -2218,7 +2769,7 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                         key={p.id}
                         type="button"
                         onClick={() => setReceiptPayment(p)}
-                        className="bg-[var(--ui-surface)] border border-[var(--ui-border)] hover:border-[var(--ui-accent)] rounded-xl p-4 text-left space-y-1.5 transition-all cursor-pointer"
+                        className="bg-[var(--ui-surface)] border border-[var(--ui-border)] hover:border-[var(--ui-accent)] rounded-xl p-4 text-left space-y-1.5 transition-colors duration-150 cursor-pointer"
                       >
                         <div className="flex justify-between items-center">
                           <span className="font-mono font-bold text-sm text-[var(--ui-heading)]">
@@ -2275,6 +2826,7 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                   <div>Preferred greeting name: {getPreferredFirstName(resident)}</div>
                   <div>Username: <span className="font-mono">{resident.un}</span></div>
                   <div>Category: {resident.cat || 'Student'}</div>
+                  <div>Date of birth: {resident.dob || '—'}</div>
                   <div>Phone: {resident.phone || '—'}</div>
                   <div>Email: {resident.email || '—'}</div>
                   {resident.cat !== 'Non-student resident' && (
@@ -2395,14 +2947,49 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
               runSyncedMutation={runSyncedMutation}
               notify={notify}
               initialTab={awardsSubTab}
+              initialCategoryId={awardsInitialCatId}
             />
           )}
 
-          {/* NOTIFICATIONS */}
+          {/* ONE-OFF VISITOR QR PASSES */}
+          {tab === 'visitors' && (
+            <VisitorPassesView
+              state={state}
+              resident={resident}
+              cloudLinked={Boolean(cloudEmail && !sampleMode)}
+              cloudUid={cloudUid || resident.ownerUid}
+              cloudEmail={cloudEmail}
+              updateState={updateState}
+              notify={notify}
+            />
+          )}
+
+          {/* NOTICEBOARD & MARKETPLACE / LOST-AND-FOUND */}
+          {tab === 'noticeboard' && (
+            <NoticeboardView
+              role="resident"
+              state={state}
+              resident={resident}
+              cloudLinked={Boolean(cloudEmail && !sampleMode)}
+              cloudUid={cloudUid || resident.ownerUid}
+              sampleMode={sampleMode}
+              updateState={updateState}
+              updateStateAndSync={updateStateAndSync}
+              notify={notify}
+            />
+          )}
+
+          {/* PORTAL INBOX */}
           {tab === 'notifications' && (
             <NotificationsPanel
               role="resident"
               notifications={myNotifications}
+              messages={myPortalMessages}
+              currentResident={resident}
+              readBroadcastIds={readBroadcastIds}
+              onMarkBroadcastRead={handleMarkBroadcastRead}
+              onSendMessage={handleResidentSendPortalMessage}
+              onMarkMessageRead={handleResidentMarkMessageRead}
               prefs={notifPrefs}
               prefsScopeKey={prefsScopeKey}
               onUpdatePrefs={setNotifPrefs}
@@ -2523,7 +3110,7 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                 <PWAInstallButton variant="light" />
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 lg:hidden">
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 lg:hidden">
                 <Button
                   variant="secondary"
                   size="sm"
@@ -2539,6 +3126,22 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
                 >
                   <CalendarDays className="w-3.5 h-3.5" />
                   My Planner
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setTab('visitors')}
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  Visitor Pass
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setTab('noticeboard')}
+                >
+                  <Megaphone className="w-3.5 h-3.5" />
+                  Noticeboard
                 </Button>
                 <Button
                   variant="secondary"
@@ -2735,7 +3338,7 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
       </div>
 
       {/* Mobile Bottom Nav (pill-highlighted active icon dock matching reference) */}
-      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[var(--ui-surface)]/95 backdrop-blur-md border-t border-[var(--ui-border)] shadow-[0_-6px_24px_-16px_rgba(16,63,61,0.3)] grid grid-cols-5 h-[68px] px-2 pb-[env(safe-area-inset-bottom)] no-print">
+      <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-[var(--ui-surface)] border-t border-[var(--ui-border)] shadow-[0_-6px_24px_-16px_rgba(16,63,61,0.3)] grid grid-cols-5 h-[68px] px-2 pb-[env(safe-area-inset-bottom)] no-print">
         {(
           [
             ['home', 'Home', <Home key="h" className="w-[18px] h-[18px]" />],
@@ -3065,6 +3668,39 @@ export const ResidentPortal: React.FC<ResidentPortalProps> = ({
           </div>
         </div>
       </Modal>
+
+      <ShareableAwardModal
+        open={Boolean(shareAwardPayload)}
+        onClose={() => setShareAwardPayload(null)}
+        state={state}
+        payload={shareAwardPayload}
+        categories={getEffectiveAwardCategories(state)}
+        notify={notify}
+      />
+
+      <SponsorStatementModal
+        open={sponsorStatementOpen}
+        onClose={() => setSponsorStatementOpen(false)}
+        state={state}
+        resident={resident}
+        role="resident"
+        cloudLinked={Boolean(cloudEmail && !sampleMode)}
+        ownerUid={cloudUid || resident.ownerUid}
+        onConnectGoogleSync={sampleMode ? undefined : onConnectGoogleSync}
+        notify={notify}
+      />
+
+      {showcasePreviewOpen && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-[var(--ui-canvas)]">
+          <ShowcaseView
+            previewMode
+            state={state}
+            onGoToLogin={() => setShowcasePreviewOpen(false)}
+            onClosePreview={() => setShowcasePreviewOpen(false)}
+            notify={notify}
+          />
+        </div>
+      )}
     </div>
   );
 };

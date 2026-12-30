@@ -217,11 +217,20 @@ export const monthLabel = (ym: string): string => {
 };
 
 export const hashPw = (s: string): string => {
-  let x = 5381;
-  for (const c of s) {
-    x = ((x * 33) ^ c.charCodeAt(0)) >>> 0;
+  let h = 2166136261;
+  const salt = 'tenacity_hostel_secure_salt_2027_v2#';
+  const salted = salt + s + salt + s.length;
+  for (let i = 0; i < salted.length; i++) {
+    h ^= salted.charCodeAt(i);
+    h = Math.imul(h, 16777619);
   }
-  return x.toString(36);
+  const hex = (h >>> 0).toString(16);
+  let h2 = 3735928559;
+  for (let i = 0; i < salted.length; i++) {
+    h2 ^= salted.charCodeAt(salted.length - 1 - i);
+    h2 = Math.imul(h2, 2654435761);
+  }
+  return hex + '-' + (h2 >>> 0).toString(16) + '-' + s.length.toString(36);
 };
 
 export const genTempPassword = (): string => {

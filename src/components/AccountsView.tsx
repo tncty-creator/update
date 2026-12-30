@@ -16,7 +16,8 @@ import {
 } from '../lib/ledger';
 import { downloadReportCsv } from '../lib/pdf';
 import type { HolidayStay, HostelState } from '../types';
-import { Button, EmptyState, Field, StatCard, StatusLabel, inputCls } from './ui';
+import { BackButton, Button, EmptyState, Field, StatCard, StatusLabel, inputCls } from './ui';
+import { triggerConfetti } from '../lib/celebrate';
 
 interface AccountsViewProps {
   state: HostelState;
@@ -98,6 +99,7 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
     });
     if (ok) {
       setSignNote('');
+      triggerConfetti();
       notify('Reconciliation sign-off saved.', 'success');
     }
   };
@@ -243,6 +245,12 @@ export const AccountsView: React.FC<AccountsViewProps> = ({
           </div>
         </div>
       </div>
+
+      {subTab !== 'summary' && (
+        <div className="flex items-center justify-between gap-3 animate-slide-left no-print">
+          <BackButton onClick={() => setSubTab('summary')} label="Back to Summary & Reports" />
+        </div>
+      )}
 
       {/* SUMMARY & REPORTS */}
       {subTab === 'summary' && (

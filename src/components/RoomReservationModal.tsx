@@ -11,7 +11,8 @@ import {
   CheckCircle2,
   Lock,
 } from 'lucide-react';
-import { Modal, Button, Field, StatusLabel } from './ui';
+import { Modal, Button, Field, StatusLabel, BackButton } from './ui';
+import { triggerConfetti } from '../lib/celebrate';
 import { fmtMoney, today, PAYMENT_METHODS } from '../lib/constants';
 import { computeNextSemesterDraft, getReservationGraceStatus, isResidentReserved } from '../lib/semester';
 import type { HostelState, Resident, Room, Payment } from '../types';
@@ -131,6 +132,7 @@ export const RoomReservationModal: React.FC<RoomReservationModalProps> = ({
       });
 
       if (outcome.localOk) {
+        triggerConfetti();
         notify(
           reservationFeeRequired > 0
             ? 'Room reservation fee submitted for verification. Your bed is secured once approved!'
@@ -331,10 +333,8 @@ export const RoomReservationModal: React.FC<RoomReservationModalProps> = ({
               </div>
             )}
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--ui-border)]">
-              <Button type="button" variant="secondary" onClick={onClose} disabled={submitting}>
-                Cancel
-              </Button>
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--ui-border)]">
+              <BackButton onClick={onClose} label="Back" />
               <Button type="submit" variant="primary" disabled={submitting}>
                 <BookmarkCheck className="w-4 h-4" />
                 {submitting
@@ -348,9 +348,10 @@ export const RoomReservationModal: React.FC<RoomReservationModalProps> = ({
         )}
 
         {isConfirmedReserved && (
-          <div className="flex justify-end pt-2 border-t border-[var(--ui-border)]">
+          <div className="flex justify-between items-center pt-2 border-t border-[var(--ui-border)]">
+            <BackButton onClick={onClose} label="Back" />
             <Button variant="secondary" onClick={onClose}>
-              Close
+              Done
             </Button>
           </div>
         )}

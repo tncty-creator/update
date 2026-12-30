@@ -15,7 +15,7 @@ import {
   ShieldCheck,
   BookOpen,
 } from 'lucide-react';
-import { Modal, Button, StatusLabel } from './ui';
+import { Modal, Button, BackButton, StatusLabel } from './ui';
 import { fmtMoney } from '../lib/constants';
 import type { HostelState } from '../types';
 
@@ -256,7 +256,7 @@ export const FunctionGuideModal: React.FC<FunctionGuideModalProps> = ({
             )}
           </div>
 
-          <div className="md:col-span-7 bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-2xl p-4 sm:p-5 space-y-4 max-h-[500px] overflow-y-auto">
+          <div key={activeTopic?.id} className="md:col-span-7 bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-2xl p-4 sm:p-5 space-y-4 max-h-[500px] overflow-y-auto animate-view-in">
             {activeTopic ? (
               <>
                 <div className="flex items-center gap-3 pb-3 border-b border-[var(--ui-border)]">
@@ -343,8 +343,11 @@ export const FunctionGuideModal: React.FC<FunctionGuideModalProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center justify-between pt-3 border-t border-[var(--ui-border)] text-xs text-[var(--ui-muted)]">
-          <span>Need help? Contact hostel management or visit the reception office.</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--ui-border)] text-xs text-[var(--ui-muted)]">
+          <div className="flex items-center gap-2">
+            <BackButton onClick={onClose} label="Back" />
+            <span className="hidden sm:inline">Need help? Contact hostel management or visit the reception office.</span>
+          </div>
           <Button variant="primary" size="sm" onClick={onClose}>
             Got it, close guide
           </Button>

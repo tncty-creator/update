@@ -1,4 +1,4 @@
-export type Role = 'admin' | 'student';
+export type Role = 'admin' | 'student' | 'staff';
 
 export type ThemeMode = 'light' | 'dark';
 
@@ -127,6 +127,9 @@ export interface HostelConfig {
   planTimeframes?: PaymentPlanTimeframesConfig;
   awardsEnabled?: boolean;
   awardsTitle?: string;
+  awardsWelcomeMessage?: string;
+  awardsDeadline?: string;
+  winnersPublished?: boolean;
   serviceReviewsEnabled?: boolean;
   serviceReviewsTitle?: string;
   semesterStatus?: 'active' | 'holiday';
@@ -137,6 +140,14 @@ export interface HostelConfig {
   rentalAdjustmentNotice?: string;
   academicYearLabel?: string;
   semesterNumberInYear?: 1 | 2;
+  referralRewardText?: string;
+  referralPriorityEnabled?: boolean;
+  showcaseContactWa?: string;
+  visitorCurfewTime?: string;
+  visitorMaxDurationHours?: number;
+  securityModeEnabled?: boolean;
+  backupReminderDays?: number;
+  lastBackupDate?: string;
 }
 
 export interface FullPlanTimeframe {
@@ -293,6 +304,13 @@ export interface Resident {
   consent?: 'Yes' | 'No';
   photo?: string;
   theme?: InterfaceThemePrefs;
+  referralCode?: string;
+  referredByCode?: string;
+  referredBySid?: string;
+  referredCount?: number;
+  referralAdmittedCount?: number;
+  referralPriorityBadge?: boolean;
+  referralRewardNote?: string;
   createdAt: string;
 }
 
@@ -426,6 +444,12 @@ export interface ApplicationRecord {
     | 'Awaiting Admission'
     | 'Admitted';
   reason?: string;
+  referralCode?: string;
+  referredBySid?: string;
+  referredByName?: string;
+  roomPref?: 'Single' | 'Shared' | 'Monthly' | 'Waitlist';
+  moveInTerm?: string;
+  source?: 'admin' | 'showcase';
 }
 
 export interface RegistrationRequest {
@@ -469,6 +493,9 @@ export interface RegistrationRequest {
   reviewedAt?: string;
   reviewedBy?: string;
   history?: RegistrationApprovalEntry[];
+  referralCode?: string;
+  referredBySid?: string;
+  referredByName?: string;
 }
 
 export interface ReconciliationCheck {
@@ -548,6 +575,8 @@ export interface HostelState {
   stockMovements?: StockMovement[];
   maintenanceTasks?: MaintenanceTask[];
   notifications?: AppNotification[];
+  portalMessages?: PortalMessage[];
+  noticeboardPosts?: NoticeboardPost[];
   hostelEvents?: HostelEvent[];
   plannerItems?: PlannerItem[];
   security?: AdminSecurityConfig;
@@ -557,6 +586,11 @@ export interface HostelState {
   awardWinners?: AwardWinner[];
   serviceReviews?: ServiceReview[];
   slides?: BannerSlide[];
+  showcase?: PublicShowcaseSnapshot;
+  publicSlides?: ShowcaseSlide[];
+  publicBookings?: PublicBookingInquiry[];
+  staffAccounts?: StaffAccount[];
+  visitorPasses?: VisitorPass[];
 }
 
 export interface BannerSlide {
@@ -790,6 +824,8 @@ export type AuthMethod = 'local' | 'google';
 export interface AuthSession {
   role: Role;
   id?: string;
+  staffId?: string;
+  permissions?: StaffPermission[];
   damagePopupShown?: boolean;
   verifiedFactors?: number;
   authMethod?: AuthMethod;
@@ -838,8 +874,12 @@ export type NotificationCategory =
   | 'Rent Reminder'
   | 'Planner'
   | 'Calendar'
+  | 'Birthday'
   | 'Awards'
+  | 'Announcement'
+  | 'Message'
   | 'Account'
+  | 'Security'
   | 'System';
 
 export interface AppNotification {
@@ -855,6 +895,35 @@ export interface AppNotification {
   read: boolean;
   createdAt: string;
   dedupeKey: string;
+}
+
+export type PortalMessageTopic =
+  | 'Direct Message'
+  | 'Hostel Update'
+  | 'Announcement'
+  | 'Payments & Billing'
+  | 'Room & Facilities'
+  | 'Stay & Leave'
+  | 'General';
+
+export interface PortalMessage {
+  id: string;
+  threadId: string;
+  senderRole: 'admin' | 'resident';
+  senderName: string;
+  senderSid?: string;
+  senderUid?: string;
+  recipientRole: 'admin' | 'resident' | 'all_residents';
+  sid?: string;
+  ownerUid?: string;
+  ownerEmail?: string;
+  kind: 'message' | 'update' | 'announcement';
+  topic?: PortalMessageTopic;
+  subject: string;
+  body: string;
+  readByAdmin: boolean;
+  readByResident: boolean;
+  createdAt: string;
 }
 
 export interface NotificationDeviceRecord {
@@ -930,6 +999,9 @@ export interface PlannerItem {
   updatedAt: string;
 }
 
+export type AwardCardDesignStyle = 'crystal' | 'velvet' | 'executive' | 'custom';
+export type CustomTemplateLayout = 'left' | 'center' | 'right';
+
 export interface AwardCategory {
   id: string;
   title: string;
@@ -937,6 +1009,9 @@ export interface AwardCategory {
   icon?: string;
   active: boolean;
   order?: number;
+  cardDesign?: AwardCardDesignStyle;
+  customTemplateBg?: string;
+  customTemplateLayout?: CustomTemplateLayout;
 }
 
 export interface AwardNominee {
@@ -965,6 +1040,7 @@ export interface AwardWinner {
   votePercent: number;
   totalCategoryVotes: number;
   congratsMessage: string;
+  prizeMessage?: string;
   semesterLabel?: string;
   publishedAt: string;
   publishedBy: string;
@@ -1015,4 +1091,297 @@ export interface ServiceReview {
   adminNotes?: string;
   createdAt: string;
   updatedAt?: string;
+}
+
+export interface SponsorStatementReceipt {
+  rc: string;
+  date: string;
+  type: PaymentPurpose;
+  periodLabel: string;
+  amt: number;
+  method: string;
+  ref?: string;
+  by: string;
+  allocations?: PaymentAllocation[];
+  reversed?: boolean;
+  reversedDate?: string;
+}
+
+export interface SponsorStatementScheduleItem {
+  date: string;
+  period: string;
+  label: string;
+  amount: number;
+}
+
+export interface SponsorStatementDamageItem {
+  date: string;
+  item: string;
+  amount: number;
+  status: string;
+}
+
+export interface SponsorStatementFinancials {
+  agreedRental: number;
+  totalCharged: number;
+  dueToDate: number;
+  rentPaid: number;
+  advanceUnallocated: number;
+  totalReceived: number;
+  outstandingBalance: number;
+  creditBalance: number;
+  overdueAmount: number;
+  damageCharged: number;
+  damagePaid: number;
+  damageOutstanding: number;
+  reservationFeePaid: number;
+}
+
+export interface SponsorStatementSnapshot {
+  id: string; // Cryptographic URL-safe share token (st_...)
+  sid: string;
+  ownerUid?: string;
+  hostelName: string;
+  hostelSlogan: string;
+  hostelLocation: string;
+  currency: string;
+  semesterLabel: string;
+  semesterStart: string;
+  semesterEnd: string;
+  receiptFooter?: string;
+  paymentInstructions?: string;
+  residentName: string;
+  residentCode: string;
+  roomName: string;
+  planLabel: string;
+  status: 'Paid up' | 'Credit' | 'Part paid' | 'Defaulter' | 'Former';
+  since: string;
+  stayPeriodNote?: string;
+  financials: SponsorStatementFinancials;
+  schedule: SponsorStatementScheduleItem[];
+  receipts: SponsorStatementReceipt[];
+  damages: SponsorStatementDamageItem[];
+  showDamages: boolean;
+  showPaymentInstructions: boolean;
+  noteToSponsor?: string;
+  generatedBy: 'resident' | 'admin';
+  generatedAt: string;
+  expiresAt: string;
+  expiresAtMs: number;
+  revoked: boolean;
+  updatedAt: string;
+}
+
+export type NoticeboardCategory =
+  | 'Study Group'
+  | 'Rideshare'
+  | 'For Sale'
+  | 'Lost & Found';
+
+export type NoticeboardModerationStatus =
+  | 'Pending'
+  | 'Approved'
+  | 'Rejected'
+  | 'Hidden';
+
+export interface NoticeboardPost {
+  id: string;
+  category: NoticeboardCategory;
+  lostFoundKind?: 'Lost' | 'Found';
+  title: string;
+  body: string;
+  authorRole: 'resident' | 'admin';
+  authorName: string;
+  authorSid?: string;
+  authorRoom?: string;
+  ownerUid?: string;
+  price?: number;
+  currency?: string;
+  eventDate?: string;
+  eventTime?: string;
+  location?: string;
+  contactNote?: string;
+  contactPhone?: string;
+  photo?: string;
+  status: NoticeboardModerationStatus;
+  resolved?: boolean;
+  pinned?: boolean;
+  moderationNote?: string;
+  moderatedBy?: string;
+  moderatedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ShowcaseServiceItem {
+  id: string;
+  title: string;
+  description: string;
+  detail?: string;
+  featured?: boolean;
+}
+
+export interface ShowcaseHighlight {
+  id: string;
+  quote: string;
+  authorLabel: string;
+  overallScore: number;
+  semesterLabel?: string;
+}
+
+export type ShowcaseRatingMetricKey =
+  | 'wifi'
+  | 'security'
+  | 'studyEnvironment'
+  | 'cleanliness'
+  | 'powerWater'
+  | 'managementSupport'
+  | 'facilities'
+  | 'community';
+
+export interface ShowcaseReviewSummary {
+  count: number;
+  overallAvg: number;
+  recommendPercent: number;
+  wifi: number;
+  cleanliness: number;
+  security: number;
+  powerWater: number;
+  studyEnvironment: number;
+  managementSupport: number;
+  facilities: number;
+  community: number;
+}
+
+export interface ShowcaseSlide {
+  id: string;
+  image: string; // Compressed JPEG/WebP data URL or https:// URL
+  title?: string;
+  subtitle?: string;
+  tag?: string;
+  active: boolean;
+  order: number;
+  updatedAt: string;
+}
+
+export interface PublicShowcaseSnapshot {
+  id: 'main';
+  name: string;
+  shortName: string;
+  location: string;
+  slogan: string;
+  headline: string;
+  subheadline: string;
+  semesterLabel: string;
+  currency: string;
+  rateSingle: number;
+  rateShared: number;
+  rateMonthly: number;
+  totalRooms: number;
+  openBeds: number;
+  contactWa?: string;
+  referralEnabled: boolean;
+  referralRewardText?: string;
+  referralPriorityEnabled?: boolean;
+  services: ShowcaseServiceItem[];
+  reviewSummary: ShowcaseReviewSummary;
+  highlights: ShowcaseHighlight[];
+  hiddenReviewIds?: string[];
+  hiddenDefaultSlideIds?: string[];
+  showReviewsSection?: boolean;
+  hiddenRatingMetrics?: ShowcaseRatingMetricKey[];
+  excludedReviewIds?: string[];
+  updatedAt: string;
+}
+
+export interface PublicBookingInquiry {
+  id: string;
+  name: string;
+  phone: string;
+  email?: string;
+  cat: 'Student' | 'Non-student resident';
+  roomPref: 'Single' | 'Shared' | 'Monthly' | 'Waitlist';
+  moveInTerm?: string;
+  notes?: string;
+  referralCode?: string;
+  source: 'showcase';
+  date: string;
+  st: 'New' | 'Under Review' | 'Approved' | 'Rejected' | 'Admitted';
+  createdAt: string;
+}
+
+export type StaffPermission =
+  | 'gate_scanner'
+  | 'noticeboard'
+  | 'inventory_maintenance'
+  | 'rooms_directory'
+  | 'calendar';
+
+export type StaffRolePreset =
+  | 'Security Guard'
+  | 'Caretaker'
+  | 'Maintenance'
+  | 'Front Desk'
+  | 'Custom';
+
+export interface StaffAccount {
+  id: string;
+  name: string;
+  roleLabel: StaffRolePreset;
+  username: string;
+  passwordHash: string;
+  phone?: string;
+  email?: string;
+  ownerUid?: string;
+  permissions: StaffPermission[];
+  active: boolean;
+  mustChangePassword?: boolean;
+  lastLoginAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type VisitorPassCategory =
+  | 'Male Visitor'
+  | 'Female Visitor'
+  | 'Family / Parent'
+  | 'Delivery'
+  | 'Service / Technician'
+  | 'Other';
+
+export type VisitorPassStatus =
+  | 'Active'
+  | 'Checked In'
+  | 'Used'
+  | 'Revoked'
+  | 'Expired';
+
+export interface VisitorPass {
+  id: string; // e.g. vp_7K4M92
+  code: string; // e.g. VP-7K4M92
+  sid: string;
+  ownerUid?: string;
+  ownerEmail?: string;
+  hostName: string;
+  hostCode?: string;
+  hostRoom?: string;
+  visitorName: string;
+  visitorCategory: VisitorPassCategory;
+  visitorRelationship?: string;
+  visitorPhone?: string;
+  purpose?: string;
+  validDate: string; // YYYY-MM-DD
+  validFrom?: string; // HH:mm
+  validUntil?: string; // HH:mm
+  status: VisitorPassStatus;
+  checkInAt?: string;
+  checkInByStaffId?: string;
+  checkInByName?: string;
+  checkOutAt?: string;
+  checkOutByStaffId?: string;
+  checkOutByName?: string;
+  gateNote?: string;
+  revokedAt?: string;
+  createdAt: string;
+  updatedAt: string;
 }

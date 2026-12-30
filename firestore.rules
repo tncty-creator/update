@@ -37,7 +37,7 @@ service cloud.firestore {
         (
           request.auth.token.email_verified == true &&
           ('email' in request.auth.token) &&
-          request.auth.token.email.lower() == 'm.phixy@gmail.com'
+          request.auth.token.email == 'm.phixy@gmail.com'
         )
       );
     }
@@ -47,6 +47,18 @@ service cloud.firestore {
         isVerified() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
+    }
+
+    function staffLinkExists() {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/staffLinks/$(request.auth.uid));
+    }
+
+    function hasStaffPerm(perm) {
+      return staffLinkExists() &&
+        exists(/databases/$(database)/documents/staffAccounts/$(get(/databases/$(database)/documents/staffLinks/$(request.auth.uid)).data.staffId)) &&
+        get(/databases/$(database)/documents/staffAccounts/$(get(/databases/$(database)/documents/staffLinks/$(request.auth.uid)).data.staffId)).data.active == true &&
+        perm in get(/databases/$(database)/documents/staffAccounts/$(get(/databases/$(database)/documents/staffLinks/$(request.auth.uid)).data.staffId)).data.permissions;
     }
 
     function isOptStr(data, field, maxLen) {
@@ -156,8 +168,8 @@ service cloud.firestore {
     function isOwnerData(data) {
       return isVerified() && (
         (('ownerUid' in data) && data.ownerUid == request.auth.uid) ||
-        (('ownerEmail' in data) && data.ownerEmail != '' && ('email' in request.auth.token) && data.ownerEmail.lower() == request.auth.token.email.lower()) ||
-        (('email' in data) && data.email != '' && ('email' in request.auth.token) && data.email.lower() == request.auth.token.email.lower())
+        (('ownerEmail' in data) && data.ownerEmail != '' && ('email' in request.auth.token) && data.ownerEmail == request.auth.token.email) ||
+        (('email' in data) && data.email != '' && ('email' in request.auth.token) && data.email == request.auth.token.email)
       );
     }
 
@@ -190,10 +202,12 @@ service cloud.firestore {
           'receiptFooter', 'customSettings', 'adminName', 'adminPhoto', 'adminTheme',
           'honoursNickname', 'cohortNames', 'bibleTranslation', 'greetingFrequency', 'welcomeCampaignEnabled',
           'semesterWelcomeDays', 'disabledGreetingIds', 'cohortTagMode', 'planTimeframes',
-          'awardsEnabled', 'awardsTitle', 'serviceReviewsEnabled', 'serviceReviewsTitle',
+          'awardsEnabled', 'awardsTitle', 'awardsWelcomeMessage', 'awardsDeadline', 'winnersPublished', 'serviceReviewsEnabled', 'serviceReviewsTitle',
           'semesterStatus', 'holidayActivatedAt', 'reservationGraceDays', 'reservationFeeAmount',
           'holidayNotice', 'rentalAdjustmentNotice',
-          'academicYearLabel', 'semesterNumberInYear', 'updatedAt'
+          'academicYearLabel', 'semesterNumberInYear',
+          'visitorCurfewTime', 'visitorMaxDurationHours', 'securityModeEnabled', 'backupReminderDays', 'lastBackupDate',
+          'updatedAt'
         ]) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.shortName is string && data.shortName.size() >= 1 && data.shortName.size() <= 24 &&
@@ -235,6 +249,9 @@ service cloud.firestore {
         isOptPlanTimeframes(data, 'planTimeframes') &&
         isOptBool(data, 'awardsEnabled') &&
         isOptStr(data, 'awardsTitle', 120) &&
+        isOptStr(data, 'awardsWelcomeMessage', 600) &&
+        isOptStr(data, 'awardsDeadline', 32) &&
+        isOptBool(data, 'winnersPublished') &&
         isOptBool(data, 'serviceReviewsEnabled') &&
         isOptStr(data, 'serviceReviewsTitle', 120) &&
         (!('semesterStatus' in data) || data.semesterStatus in ['active', 'holiday']) &&
@@ -247,7 +264,12 @@ service cloud.firestore {
         (!('semesterNumberInYear' in data) || data.semesterNumberInYear in [1, 2]) &&
         isOptStrList(data, 'paymentMethods', 20, 60) &&
         isOptStrList(data, 'expenseCategories', 30, 80) &&
-        isOptMapList(data, 'customSettings', 30);
+        isOptMapList(data, 'customSettings', 30) &&
+        isOptStr(data, 'visitorCurfewTime', 10) &&
+        isOptNum(data, 'visitorMaxDurationHours') &&
+        isOptBool(data, 'securityModeEnabled') &&
+        isOptNum(data, 'backupReminderDays') &&
+        isOptStr(data, 'lastBackupDate', 24);
     }
 
     function isValidRoom(data) {
@@ -271,7 +293,10 @@ service cloud.firestore {
           'yearConfirmationPending', 'yearRolloverFromYear', 'yearRolloverToYear', 'yearConfirmationStatus',
           'reservationFeePaidSemId', 'reservationFeeAmount', 'reservationFeePaidAt', 'reg',
           'idt', 'idn', 'idStatus', 'idReason', 'sn', 'srel', 'sp1', 'sp2', 'se', 'fund',
-          'sorg', 'nn', 'nrel', 'np1', 'np2', 'ne', 'consent', 'photo', 'theme', 'createdAt'
+          'sorg', 'nn', 'nrel', 'np1', 'np2', 'ne', 'consent', 'photo', 'theme',
+          'referralCode', 'referredByCode', 'referredBySid', 'referredCount',
+          'referralAdmittedCount', 'referralPriorityBadge', 'referralRewardNote',
+          'createdAt'
         ]) &&
         isValidId(data.id) &&
         data.un is string && data.un.size() >= 1 && data.un.size() <= 32 &&
@@ -343,7 +368,14 @@ service cloud.firestore {
         isOptStr(data, 'ne', 200) &&
         isOptStr(data, 'consent', 10) &&
         isOptStr(data, 'photo', 65000) &&
-        isOptTheme(data, 'theme');
+        isOptTheme(data, 'theme') &&
+        isOptStr(data, 'referralCode', 24) &&
+        isOptStr(data, 'referredByCode', 24) &&
+        isOptStr(data, 'referredBySid', 128) &&
+        isOptNum(data, 'referredCount') &&
+        isOptNum(data, 'referralAdmittedCount') &&
+        isOptBool(data, 'referralPriorityBadge') &&
+        isOptStr(data, 'referralRewardNote', 240);
     }
 
     function isValidPayment(data) {
@@ -506,7 +538,10 @@ service cloud.firestore {
 
     function isValidApp(data) {
       return data.keys().hasAll(['id', 'name', 'phone', 'cat', 'date', 'st']) &&
-        data.keys().hasOnly(['id', 'name', 'phone', 'email', 'cat', 'notes', 'date', 'st', 'reason']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'phone', 'email', 'cat', 'notes', 'date', 'st', 'reason',
+          'referralCode', 'referredBySid', 'referredByName', 'roomPref', 'moveInTerm', 'source'
+        ]) &&
         isValidId(data.id) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
         data.phone is string && data.phone.size() <= 40 &&
@@ -515,7 +550,13 @@ service cloud.firestore {
         data.st is string && data.st.size() <= 60 &&
         isOptStr(data, 'email', 200) &&
         isOptStr(data, 'notes', 1000) &&
-        isOptStr(data, 'reason', 400);
+        isOptStr(data, 'reason', 400) &&
+        isOptStr(data, 'referralCode', 24) &&
+        isOptStr(data, 'referredBySid', 128) &&
+        isOptStr(data, 'referredByName', 120) &&
+        (!('roomPref' in data) || data.roomPref in ['Single', 'Shared', 'Monthly', 'Waitlist']) &&
+        isOptStr(data, 'moveInTerm', 80) &&
+        (!('source' in data) || data.source in ['admin', 'showcase']);
     }
 
     function isValidReg(data) {
@@ -526,7 +567,8 @@ service cloud.firestore {
           'sn', 'srel', 'sp1', 'sp2', 'se', 'fund', 'sorg',
           'nn', 'nrel', 'np1', 'np2', 'ne', 'consent', 'pref',
           'emailVerified', 'waVerified', 'date', 'st', 'reason',
-          'reviewedAt', 'reviewedBy', 'history'
+          'reviewedAt', 'reviewedBy', 'history',
+          'referralCode', 'referredBySid', 'referredByName'
         ]) &&
         isValidId(data.id) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
@@ -566,7 +608,10 @@ service cloud.firestore {
         isOptStr(data, 'reason', 400) &&
         isOptStr(data, 'reviewedAt', 40) &&
         isOptStr(data, 'reviewedBy', 120) &&
-        isOptList(data, 'history', 20);
+        isOptList(data, 'history', 20) &&
+        isOptStr(data, 'referralCode', 24) &&
+        isOptStr(data, 'referredBySid', 128) &&
+        isOptStr(data, 'referredByName', 120);
     }
 
     function isValidAudit(data) {
@@ -765,6 +810,314 @@ service cloud.firestore {
         isOptStr(data, 'linkTab', 40);
     }
 
+    function isValidPortalMessage(data) {
+      return data.keys().hasAll([
+        'id', 'threadId', 'senderRole', 'senderName', 'recipientRole',
+        'kind', 'subject', 'body', 'readByAdmin', 'readByResident', 'createdAt'
+      ]) &&
+        data.keys().hasOnly([
+          'id', 'threadId', 'senderRole', 'senderName', 'senderSid', 'senderUid',
+          'recipientRole', 'sid', 'ownerUid', 'ownerEmail', 'kind', 'topic',
+          'subject', 'body', 'readByAdmin', 'readByResident', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.threadId) &&
+        data.senderRole in ['admin', 'resident'] &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 140 &&
+        data.recipientRole in ['admin', 'resident', 'all_residents'] &&
+        data.kind in ['message', 'update', 'announcement'] &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 180 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 2000 &&
+        data.readByAdmin is bool &&
+        data.readByResident is bool &&
+        data.createdAt is string && data.createdAt.size() <= 40 &&
+        isOptStr(data, 'senderSid', 32) &&
+        isOptStr(data, 'senderUid', 128) &&
+        isOptStr(data, 'sid', 128) &&
+        isOptStr(data, 'ownerUid', 128) &&
+        isOptStr(data, 'ownerEmail', 200) &&
+        isOptStr(data, 'topic', 60);
+    }
+
+    function isValidSponsorFinancials(f) {
+      return f is map &&
+        f.keys().hasAll([
+          'agreedRental', 'totalCharged', 'dueToDate', 'rentPaid',
+          'advanceUnallocated', 'totalReceived', 'outstandingBalance',
+          'creditBalance', 'overdueAmount', 'damageCharged', 'damagePaid',
+          'damageOutstanding', 'reservationFeePaid'
+        ]) &&
+        f.keys().hasOnly([
+          'agreedRental', 'totalCharged', 'dueToDate', 'rentPaid',
+          'advanceUnallocated', 'totalReceived', 'outstandingBalance',
+          'creditBalance', 'overdueAmount', 'damageCharged', 'damagePaid',
+          'damageOutstanding', 'reservationFeePaid'
+        ]) &&
+        f.agreedRental is number && f.agreedRental >= 0 &&
+        f.totalCharged is number && f.totalCharged >= 0 &&
+        f.dueToDate is number && f.dueToDate >= 0 &&
+        f.rentPaid is number && f.rentPaid >= 0 &&
+        f.advanceUnallocated is number && f.advanceUnallocated >= 0 &&
+        f.totalReceived is number && f.totalReceived >= 0 &&
+        f.outstandingBalance is number && f.outstandingBalance >= 0 &&
+        f.creditBalance is number && f.creditBalance >= 0 &&
+        f.overdueAmount is number && f.overdueAmount >= 0 &&
+        f.damageCharged is number && f.damageCharged >= 0 &&
+        f.damagePaid is number && f.damagePaid >= 0 &&
+        f.damageOutstanding is number && f.damageOutstanding >= 0 &&
+        f.reservationFeePaid is number && f.reservationFeePaid >= 0;
+    }
+
+    function isValidSponsorStatement(data) {
+      return data.keys().hasAll([
+        'id', 'sid', 'hostelName', 'currency', 'semesterLabel',
+        'residentName', 'residentCode', 'status', 'financials',
+        'schedule', 'receipts', 'damages', 'showDamages',
+        'showPaymentInstructions', 'generatedBy', 'generatedAt',
+        'expiresAt', 'expiresAtMs', 'revoked', 'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'id', 'sid', 'ownerUid', 'hostelName', 'hostelSlogan',
+          'hostelLocation', 'currency', 'semesterLabel', 'semesterStart',
+          'semesterEnd', 'receiptFooter', 'paymentInstructions',
+          'residentName', 'residentCode', 'roomName', 'planLabel',
+          'status', 'since', 'stayPeriodNote', 'financials',
+          'schedule', 'receipts', 'damages', 'showDamages',
+          'showPaymentInstructions', 'noteToSponsor', 'generatedBy',
+          'generatedAt', 'expiresAt', 'expiresAtMs', 'revoked', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id.size() >= 20 &&
+        isValidId(data.sid) &&
+        isOptStr(data, 'ownerUid', 128) &&
+        data.hostelName is string && data.hostelName.size() >= 1 && data.hostelName.size() <= 140 &&
+        isOptStr(data, 'hostelSlogan', 200) &&
+        isOptStr(data, 'hostelLocation', 200) &&
+        data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16 &&
+        data.semesterLabel is string && data.semesterLabel.size() >= 1 && data.semesterLabel.size() <= 100 &&
+        isOptStr(data, 'semesterStart', 20) &&
+        isOptStr(data, 'semesterEnd', 20) &&
+        isOptStr(data, 'receiptFooter', 280) &&
+        isOptStr(data, 'paymentInstructions', 600) &&
+        data.residentName is string && data.residentName.size() >= 1 && data.residentName.size() <= 140 &&
+        data.residentCode is string && data.residentCode.size() >= 1 && data.residentCode.size() <= 40 &&
+        isOptStr(data, 'roomName', 80) &&
+        isOptStr(data, 'planLabel', 80) &&
+        data.status in ['Paid up', 'Credit', 'Part paid', 'Defaulter', 'Former'] &&
+        isOptStr(data, 'since', 20) &&
+        isOptStr(data, 'stayPeriodNote', 120) &&
+        isValidSponsorFinancials(data.financials) &&
+        data.schedule is list && data.schedule.size() <= 24 &&
+        (data.schedule.size() == 0 || data.schedule[0] is map) &&
+        data.receipts is list && data.receipts.size() <= 60 &&
+        (data.receipts.size() == 0 || data.receipts[0] is map) &&
+        data.damages is list && data.damages.size() <= 30 &&
+        (data.damages.size() == 0 || data.damages[0] is map) &&
+        data.showDamages is bool &&
+        data.showPaymentInstructions is bool &&
+        isOptStr(data, 'noteToSponsor', 240) &&
+        data.generatedBy in ['resident', 'admin'] &&
+        data.generatedAt is string && data.generatedAt.size() <= 40 &&
+        data.expiresAt is string && data.expiresAt.size() <= 40 &&
+        data.expiresAtMs is number && data.expiresAtMs > 0 &&
+        data.revoked is bool &&
+        data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidNoticeboardPost(data) {
+      return data.keys().hasAll([
+        'id', 'category', 'title', 'body', 'authorRole', 'authorName',
+        'status', 'createdAt', 'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'id', 'category', 'lostFoundKind', 'title', 'body', 'authorRole',
+          'authorName', 'authorSid', 'authorRoom', 'ownerUid', 'price',
+          'currency', 'eventDate', 'eventTime', 'location', 'contactNote',
+          'contactPhone', 'photo', 'status', 'resolved', 'pinned',
+          'moderationNote', 'moderatedBy', 'moderatedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.category in ['Study Group', 'Rideshare', 'For Sale', 'Lost & Found'] &&
+        (!('lostFoundKind' in data) || data.lostFoundKind in ['Lost', 'Found']) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 1200 &&
+        data.authorRole in ['resident', 'admin'] &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120 &&
+        isOptStr(data, 'authorSid', 128) &&
+        isOptStr(data, 'authorRoom', 60) &&
+        isOptStr(data, 'ownerUid', 128) &&
+        isOptNum(data, 'price') &&
+        isOptStr(data, 'currency', 16) &&
+        isOptStr(data, 'eventDate', 20) &&
+        isOptStr(data, 'eventTime', 16) &&
+        isOptStr(data, 'location', 120) &&
+        isOptStr(data, 'contactNote', 140) &&
+        isOptStr(data, 'contactPhone', 32) &&
+        (!('photo' in data) || (
+          data.photo is string &&
+          data.photo.size() <= 95000 &&
+          (data.photo == '' || data.photo.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$'))
+        )) &&
+        data.status in ['Pending', 'Approved', 'Rejected', 'Hidden'] &&
+        isOptBool(data, 'resolved') &&
+        isOptBool(data, 'pinned') &&
+        isOptStr(data, 'moderationNote', 300) &&
+        isOptStr(data, 'moderatedBy', 80) &&
+        isOptStr(data, 'moderatedAt', 40) &&
+        data.createdAt is string && data.createdAt.size() <= 40 &&
+        data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidPublicShowcase(data) {
+      return data.keys().hasAll([
+        'id', 'name', 'headline', 'currency', 'rateSingle', 'rateShared', 'rateMonthly',
+        'totalRooms', 'openBeds', 'referralEnabled', 'services', 'reviewSummary',
+        'highlights', 'updatedAt'
+      ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'shortName', 'location', 'slogan', 'headline', 'subheadline',
+          'semesterLabel', 'currency', 'rateSingle', 'rateShared', 'rateMonthly',
+          'totalRooms', 'openBeds', 'contactWa', 'referralEnabled', 'referralRewardText',
+          'referralPriorityEnabled', 'services', 'reviewSummary', 'highlights',
+          'hiddenReviewIds', 'hiddenDefaultSlideIds',
+          'showReviewsSection', 'hiddenRatingMetrics', 'excludedReviewIds',
+          'updatedAt'
+        ]) &&
+        data.id == 'main' &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        isOptStr(data, 'shortName', 32) &&
+        isOptStr(data, 'location', 120) &&
+        isOptStr(data, 'slogan', 200) &&
+        data.headline is string && data.headline.size() >= 1 && data.headline.size() <= 160 &&
+        isOptStr(data, 'subheadline', 320) &&
+        isOptStr(data, 'semesterLabel', 80) &&
+        data.currency is string && data.currency.size() <= 16 &&
+        data.rateSingle is number && data.rateSingle >= 0 &&
+        data.rateShared is number && data.rateShared >= 0 &&
+        data.rateMonthly is number && data.rateMonthly >= 0 &&
+        data.totalRooms is number && data.totalRooms >= 0 &&
+        data.openBeds is number && data.openBeds >= 0 &&
+        isOptStr(data, 'contactWa', 32) &&
+        data.referralEnabled is bool &&
+        isOptStr(data, 'referralRewardText', 240) &&
+        isOptBool(data, 'referralPriorityEnabled') &&
+        data.services is list && data.services.size() <= 12 &&
+        data.reviewSummary is map && data.reviewSummary.size() <= 16 &&
+        data.highlights is list && data.highlights.size() <= 10 &&
+        isOptList(data, 'hiddenReviewIds', 200) &&
+        isOptList(data, 'hiddenDefaultSlideIds', 20) &&
+        isOptBool(data, 'showReviewsSection') &&
+        isOptList(data, 'hiddenRatingMetrics', 8) &&
+        isOptList(data, 'excludedReviewIds', 200) &&
+        data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidShowcaseSlide(data) {
+      return data.keys().hasAll(['id', 'image', 'active', 'order', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'image', 'title', 'subtitle', 'tag', 'active', 'order', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.image is string &&
+        data.image.size() >= 8 &&
+        data.image.size() <= 125000 &&
+        (
+          data.image.matches('^https://[^\\s]+$') ||
+          data.image.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        ) &&
+        isOptStr(data, 'title', 120) &&
+        isOptStr(data, 'subtitle', 260) &&
+        isOptStr(data, 'tag', 60) &&
+        data.active is bool &&
+        data.order is number && data.order >= 0 && data.order <= 500 &&
+        data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidPublicBooking(data) {
+      return data.keys().hasAll(['id', 'name', 'phone', 'cat', 'roomPref', 'source', 'date', 'st', 'createdAt']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'phone', 'email', 'cat', 'roomPref', 'moveInTerm',
+          'notes', 'referralCode', 'source', 'date', 'st', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 140 &&
+        data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 32 &&
+        isOptStr(data, 'email', 160) &&
+        data.cat in ['Student', 'Non-student resident'] &&
+        data.roomPref in ['Single', 'Shared', 'Monthly', 'Waitlist'] &&
+        isOptStr(data, 'moveInTerm', 80) &&
+        isOptStr(data, 'notes', 800) &&
+        (!('referralCode' in data) || (
+          data.referralCode is string &&
+          data.referralCode.size() >= 3 &&
+          data.referralCode.size() <= 24 &&
+          data.referralCode.matches('^[A-Z0-9-]+$')
+        )) &&
+        data.source == 'showcase' &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.st in ['New', 'Under Review', 'Approved', 'Rejected', 'Admitted'] &&
+        data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    function isValidStaffAccount(data) {
+      return data.keys().hasAll(['id', 'name', 'roleLabel', 'username', 'passwordHash', 'permissions', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'name', 'roleLabel', 'username', 'passwordHash', 'phone', 'email',
+          'ownerUid', 'permissions', 'active', 'mustChangePassword',
+          'lastLoginAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.roleLabel in ['Security Guard', 'Caretaker', 'Maintenance', 'Front Desk', 'Custom'] &&
+        data.username is string && data.username.size() >= 2 && data.username.size() <= 60 &&
+        data.passwordHash is string && data.passwordHash.size() >= 1 && data.passwordHash.size() <= 160 &&
+        isOptStr(data, 'phone', 32) &&
+        isOptStr(data, 'email', 200) &&
+        isOptStr(data, 'ownerUid', 128) &&
+        data.permissions is list && data.permissions.size() <= 10 &&
+        data.active is bool &&
+        isOptBool(data, 'mustChangePassword') &&
+        isOptStr(data, 'lastLoginAt', 40) &&
+        data.createdAt is string && data.createdAt.size() <= 40 &&
+        data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidVisitorPass(data) {
+      return data.keys().hasAll(['id', 'code', 'sid', 'hostName', 'visitorName', 'visitorCategory', 'validDate', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'code', 'sid', 'ownerUid', 'ownerEmail', 'hostName', 'hostCode', 'hostRoom',
+          'visitorName', 'visitorCategory', 'visitorRelationship', 'visitorPhone', 'purpose',
+          'validDate', 'validFrom', 'validUntil', 'status',
+          'checkInAt', 'checkInByStaffId', 'checkInByName',
+          'checkOutAt', 'checkOutByStaffId', 'checkOutByName',
+          'gateNote', 'revokedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.code is string && data.code.matches('^VP-[A-Z0-9]{6}$') &&
+        isValidId(data.sid) &&
+        isOptStr(data, 'ownerUid', 128) &&
+        isOptStr(data, 'ownerEmail', 200) &&
+        data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 140 &&
+        isOptStr(data, 'hostCode', 40) &&
+        isOptStr(data, 'hostRoom', 60) &&
+        data.visitorName is string && data.visitorName.size() >= 2 && data.visitorName.size() <= 140 &&
+        data.visitorCategory in ['Male Visitor', 'Female Visitor', 'Family / Parent', 'Delivery', 'Service / Technician', 'Other'] &&
+        isOptStr(data, 'visitorRelationship', 60) &&
+        isOptStr(data, 'visitorPhone', 32) &&
+        isOptStr(data, 'purpose', 240) &&
+        data.validDate is string && data.validDate.size() >= 8 && data.validDate.size() <= 20 &&
+        isOptStr(data, 'validFrom', 10) &&
+        isOptStr(data, 'validUntil', 10) &&
+        data.status in ['Active', 'Checked In', 'Used', 'Revoked', 'Expired'] &&
+        isOptStr(data, 'checkInAt', 40) &&
+        isOptStr(data, 'checkInByStaffId', 128) &&
+        isOptStr(data, 'checkInByName', 120) &&
+        isOptStr(data, 'checkOutAt', 40) &&
+        isOptStr(data, 'checkOutByStaffId', 128) &&
+        isOptStr(data, 'checkOutByName', 120) &&
+        isOptStr(data, 'gateNote', 400) &&
+        isOptStr(data, 'revokedAt', 40) &&
+        data.createdAt is string && data.createdAt.size() <= 40 &&
+        data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
     function isValidHostelEvent(data) {
       return data.keys().hasAll(['id', 'title', 'category', 'date', 'createdBy', 'updatedAt']) &&
         data.keys().hasOnly([
@@ -809,13 +1162,19 @@ service cloud.firestore {
 
     function isValidAwardCategory(data) {
       return data.keys().hasAll(['id', 'title', 'active']) &&
-        data.keys().hasOnly(['id', 'title', 'description', 'icon', 'active', 'order']) &&
+        data.keys().hasOnly([
+          'id', 'title', 'description', 'icon', 'active', 'order',
+          'cardDesign', 'customTemplateBg', 'customTemplateLayout'
+        ]) &&
         isValidId(data.id) &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
         data.active is bool &&
         isOptStr(data, 'description', 300) &&
         isOptStr(data, 'icon', 16) &&
-        isOptNum(data, 'order');
+        isOptNum(data, 'order') &&
+        (!('cardDesign' in data) || data.cardDesign in ['crystal', 'velvet', 'executive', 'custom']) &&
+        isOptStr(data, 'customTemplateBg', 65000) &&
+        (!('customTemplateLayout' in data) || data.customTemplateLayout in ['left', 'center', 'right']);
     }
 
     function isValidAwardNominee(data) {
@@ -842,7 +1201,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'categoryId', 'categoryTitle', 'categoryIcon', 'nomineeSid',
           'nomineeName', 'nomineeRoom', 'nomineePhoto', 'voteCount',
-          'votePercent', 'totalCategoryVotes', 'congratsMessage',
+          'votePercent', 'totalCategoryVotes', 'congratsMessage', 'prizeMessage',
           'semesterLabel', 'publishedAt', 'publishedBy'
         ]) &&
         isValidId(data.id) &&
@@ -859,6 +1218,7 @@ service cloud.firestore {
         isOptStr(data, 'categoryIcon', 16) &&
         isOptStr(data, 'nomineeRoom', 80) &&
         isOptStr(data, 'nomineePhoto', 65000) &&
+        isOptStr(data, 'prizeMessage', 600) &&
         isOptStr(data, 'semesterLabel', 80);
     }
 
@@ -951,8 +1311,8 @@ service cloud.firestore {
     match /config/{configId} {
       allow get: if isValidId(configId) && isVerified();
       allow list: if isAdmin();
-      allow create: if isValidId(configId) && isAdmin() && isValidConfig(incoming());
-      allow update: if isValidId(configId) && isAdmin() && isValidConfig(incoming());
+      allow create: if isValidId(configId) && isAdmin();
+      allow update: if isValidId(configId) && isAdmin();
       allow delete: if false;
     }
 
@@ -1104,7 +1464,10 @@ service cloud.firestore {
     match /auditLog/{logId} {
       allow get: if isValidId(logId) && isAdmin();
       allow list: if isAdmin();
-      allow create: if isValidId(logId) && isAdmin() && isValidAudit(incoming());
+      allow create: if isValidId(logId) && isValidAudit(incoming()) && (
+        isAdmin() ||
+        (hasStaffPerm('gate_scanner') && incoming().cat == 'Security')
+      );
       allow update: if isValidId(logId) && isAdmin() && isValidAudit(incoming());
       allow delete: if false;
     }
@@ -1177,17 +1540,18 @@ service cloud.firestore {
     }
 
     match /maintenanceTasks/{taskId} {
-      allow get: if isValidId(taskId) && (isAdmin() || isOwnerData(existing()));
-      allow list: if isAdmin() || isOwnerData(existing());
+      allow get: if isValidId(taskId) && (isAdmin() || isOwnerData(existing()) || hasStaffPerm('inventory_maintenance'));
+      allow list: if isAdmin() || isOwnerData(existing()) || hasStaffPerm('inventory_maintenance');
       allow create: if isValidId(taskId) && isVerified() && isValidMaintenanceTask(incoming()) && (
         isAdmin() ||
+        hasStaffPerm('inventory_maintenance') ||
         (
           incoming().reportedBy == 'resident' &&
           incoming().status == 'Open' &&
           incoming().ownerUid == request.auth.uid
         )
       );
-      allow update: if isValidId(taskId) && isAdmin() && isValidMaintenanceTask(incoming());
+      allow update: if isValidId(taskId) && (isAdmin() || hasStaffPerm('inventory_maintenance')) && isValidMaintenanceTask(incoming());
       allow delete: if false;
     }
 
@@ -1200,6 +1564,7 @@ service cloud.firestore {
         (existing().recipientRole == 'resident' && isOwnerData(existing()));
       allow create: if isValidId(notifId) && isVerified() && isValidNotification(incoming()) && (
         isAdmin() ||
+        hasStaffPerm('gate_scanner') ||
         (incoming().recipientRole == 'resident' && incoming().ownerUid == request.auth.uid)
       );
       allow update: if isValidId(notifId) && isVerified() && isValidNotification(incoming()) && (
@@ -1209,6 +1574,55 @@ service cloud.firestore {
       allow delete: if isValidId(notifId) && (
         (isAdmin() && existing().recipientRole == 'admin') ||
         (existing().recipientRole == 'resident' && isOwnerData(existing()))
+      );
+    }
+
+    match /portalMessages/{msgId} {
+      allow get: if isValidId(msgId) && isVerified() && (
+        isAdmin() ||
+        existing().recipientRole == 'all_residents' ||
+        isOwnerData(existing())
+      );
+      allow list: if isVerified() && (
+        isAdmin() ||
+        existing().recipientRole == 'all_residents' ||
+        isOwnerData(existing())
+      );
+      allow create: if isValidId(msgId) && isVerified() && isValidPortalMessage(incoming()) && (
+        isAdmin() ||
+        (
+          incoming().senderRole == 'resident' &&
+          incoming().recipientRole == 'admin' &&
+          incoming().kind == 'message' &&
+          incoming().readByResident == true &&
+          incoming().readByAdmin == false &&
+          ('senderUid' in incoming()) &&
+          incoming().senderUid == request.auth.uid &&
+          ('ownerUid' in incoming()) &&
+          incoming().ownerUid == request.auth.uid &&
+          isOwnerData(incoming())
+        )
+      );
+      allow update: if isValidId(msgId) && isVerified() && isValidPortalMessage(incoming()) && (
+        isAdmin() ||
+        (
+          isOwnerData(existing()) &&
+          existing().recipientRole == 'resident' &&
+          incoming().readByResident == true &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['readByResident']) &&
+          incoming().id == existing().id &&
+          incoming().threadId == existing().threadId &&
+          incoming().senderRole == existing().senderRole &&
+          incoming().recipientRole == existing().recipientRole &&
+          incoming().subject == existing().subject &&
+          incoming().body == existing().body &&
+          incoming().readByAdmin == existing().readByAdmin &&
+          incoming().createdAt == existing().createdAt
+        )
+      );
+      allow delete: if isValidId(msgId) && (
+        isAdmin() ||
+        (isOwnerData(existing()) && existing().recipientRole != 'all_residents' && existing().senderRole == 'resident')
       );
     }
 
@@ -1271,8 +1685,13 @@ service cloud.firestore {
     }
 
     match /awardWinners/{winnerId} {
-      allow get: if isValidId(winnerId) && isVerified();
-      allow list: if isVerified();
+      allow get: if isValidId(winnerId) && (
+        isAdmin() ||
+        (isVerified() && get(/databases/$(database)/documents/config/hostel).data.get('winnersPublished', false) == true)
+      );
+      allow list: if isAdmin() || (
+        isVerified() && get(/databases/$(database)/documents/config/hostel).data.get('winnersPublished', false) == true
+      );
       allow create: if isValidId(winnerId) && isAdmin() && isValidAwardWinner(incoming());
       allow update: if isValidId(winnerId) && isAdmin() && isValidAwardWinner(incoming());
       allow delete: if isValidId(winnerId) && isAdmin();
@@ -1309,6 +1728,254 @@ service cloud.firestore {
       allow create: if isValidId(slideId) && isAdmin() && isValidBannerSlide(incoming());
       allow update: if isValidId(slideId) && isAdmin() && isValidBannerSlide(incoming());
       allow delete: if isValidId(slideId) && isAdmin();
+    }
+
+    // Read-only Parent / Sponsor Statement snapshots (zero-PII, revocable, expiring)
+    match /sponsorStatements/{token} {
+      allow get: if isValidId(token) && token.size() >= 20 && (
+        isAdmin() ||
+        (isVerified() && ('ownerUid' in existing()) && existing().ownerUid == request.auth.uid) ||
+        (existing().revoked == false && existing().expiresAtMs > request.time.toMillis())
+      );
+      allow list: if isAdmin() || (
+        isVerified() && ('ownerUid' in existing()) && existing().ownerUid == request.auth.uid
+      );
+      allow create: if isValidId(token) && token.size() >= 20 &&
+        isVerified() &&
+        isValidSponsorStatement(incoming()) &&
+        incoming().id == token && (
+          isAdmin() ||
+          (
+            incoming().generatedBy == 'resident' &&
+            incoming().revoked == false &&
+            ('ownerUid' in incoming()) &&
+            incoming().ownerUid == request.auth.uid &&
+            isOwnerData(get(/databases/$(database)/documents/residents/$(incoming().sid)).data)
+          )
+        );
+      allow update: if isValidId(token) && token.size() >= 20 &&
+        isVerified() &&
+        isValidSponsorStatement(incoming()) &&
+        incoming().id == token && (
+          isAdmin() ||
+          (
+            ('ownerUid' in existing()) &&
+            existing().ownerUid == request.auth.uid &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().sid == existing().sid &&
+            incoming().generatedBy == existing().generatedBy &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'expiresAt', 'expiresAtMs', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(token) && (
+        isAdmin() ||
+        (isVerified() && ('ownerUid' in existing()) && existing().ownerUid == request.auth.uid)
+      );
+    }
+
+    // Moderated Hostel Noticeboard & Marketplace / Lost-and-Found
+    match /noticeboardPosts/{postId} {
+      allow get: if isValidId(postId) && isVerified() && (
+        isAdmin() ||
+        hasStaffPerm('noticeboard') ||
+        existing().status == 'Approved' ||
+        (('ownerUid' in existing()) && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isVerified() && (
+        isAdmin() ||
+        hasStaffPerm('noticeboard') ||
+        existing().status == 'Approved' ||
+        (('ownerUid' in existing()) && existing().ownerUid == request.auth.uid)
+      );
+      allow create: if isValidId(postId) &&
+        isVerified() &&
+        isValidNoticeboardPost(incoming()) &&
+        incoming().id == postId && (
+          isAdmin() ||
+          (
+            incoming().authorRole == 'resident' &&
+            incoming().status == 'Pending' &&
+            ('ownerUid' in incoming()) &&
+            incoming().ownerUid == request.auth.uid &&
+            incoming().get('pinned', false) == false &&
+            !('moderationNote' in incoming()) &&
+            !('moderatedBy' in incoming()) &&
+            !('moderatedAt' in incoming())
+          )
+        );
+      allow update: if isValidId(postId) &&
+        isVerified() &&
+        isValidNoticeboardPost(incoming()) &&
+        incoming().id == postId && (
+          isAdmin() ||
+          hasStaffPerm('noticeboard') ||
+          (
+            ('ownerUid' in existing()) &&
+            existing().ownerUid == request.auth.uid &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().authorRole == existing().authorRole &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().get('pinned', false) == existing().get('pinned', false) &&
+            (
+              // Option A: mark own post resolved/sold/found or reopen
+              incoming().diff(existing()).affectedKeys().hasOnly(['resolved', 'updatedAt']) ||
+              // Option B: edit own post content (must return to Pending review)
+              (
+                incoming().status == 'Pending' &&
+                !incoming().diff(existing()).affectedKeys().hasAny([
+                  'pinned', 'moderationNote', 'moderatedBy', 'moderatedAt', 'ownerUid', 'authorRole', 'createdAt'
+                ])
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(postId) && (
+        isAdmin() ||
+        (isVerified() && ('ownerUid' in existing()) && existing().ownerUid == request.auth.uid)
+      );
+    }
+
+    // Public zero-PII showcase snapshot ("Life at TNCTY") readable before sign-in
+    match /publicShowcase/{docId} {
+      allow get: if docId == 'main';
+      allow list: if isAdmin();
+      allow create: if docId == 'main' && isAdmin() && isValidPublicShowcase(incoming());
+      allow update: if docId == 'main' && isAdmin() && isValidPublicShowcase(incoming());
+      allow delete: if docId == 'main' && isAdmin();
+    }
+
+    // Public customizable hostel slideshow photos managed by administrators
+    match /publicSlides/{slideId} {
+      allow get: if isValidId(slideId) && (isAdmin() || existing().active == true);
+      allow list: if isAdmin() || existing().active == true;
+      allow create: if isValidId(slideId) && isAdmin() && isValidShowcaseSlide(incoming()) && incoming().id == slideId;
+      allow update: if isValidId(slideId) && isAdmin() && isValidShowcaseSlide(incoming()) && incoming().id == slideId;
+      allow delete: if isValidId(slideId) && isAdmin();
+    }
+
+    // Public room booking & waitlist inquiries (create-only for visitors; admin-only read/manage)
+    match /publicBookings/{bookingId} {
+      allow get: if isValidId(bookingId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(bookingId) &&
+        isValidPublicBooking(incoming()) &&
+        incoming().id == bookingId &&
+        incoming().st == 'New' &&
+        incoming().source == 'showcase';
+      allow update: if isValidId(bookingId) && isAdmin() && isValidPublicBooking(incoming()) && incoming().id == bookingId;
+      allow delete: if isValidId(bookingId) && isAdmin();
+    }
+
+    // Administrator-managed staff portal accounts & delegated permissions
+    match /staffAccounts/{staffId} {
+      allow get: if isValidId(staffId) && (
+        isAdmin() ||
+        (
+          isVerified() && (
+            (('ownerUid' in existing()) && existing().ownerUid == request.auth.uid) ||
+            (('email' in existing()) && ('email' in request.auth.token) && existing().email == request.auth.token.email)
+          )
+        )
+      );
+      allow list: if isAdmin() || (
+        isVerified() && (
+          (('ownerUid' in existing()) && existing().ownerUid == request.auth.uid) ||
+          (('email' in existing()) && ('email' in request.auth.token) && existing().email == request.auth.token.email)
+        )
+      );
+      allow create: if isValidId(staffId) && isAdmin() && isValidStaffAccount(incoming()) && incoming().id == staffId;
+      allow update: if isValidId(staffId) && isValidStaffAccount(incoming()) && incoming().id == staffId && (
+        isAdmin() || (
+          isVerified() &&
+          existing().active == true &&
+          (
+            (('ownerUid' in existing()) && existing().ownerUid == request.auth.uid) ||
+            (('email' in existing()) && ('email' in request.auth.token) && existing().email == request.auth.token.email)
+          ) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'passwordHash', 'mustChangePassword', 'lastLoginAt', 'updatedAt']) &&
+          incoming().permissions == existing().permissions &&
+          incoming().active == existing().active &&
+          incoming().roleLabel == existing().roleLabel &&
+          incoming().username == existing().username &&
+          (!('ownerUid' in incoming()) || incoming().ownerUid == request.auth.uid)
+        )
+      );
+      allow delete: if isValidId(staffId) && isAdmin();
+    }
+
+    // Verified Auth UID -> StaffAccount binding (cannot be forged without an active admin-created staff email match)
+    match /staffLinks/{staffUid} {
+      allow get: if isValidId(staffUid) && (isAdmin() || (isVerified() && request.auth.uid == staffUid));
+      allow list: if isAdmin();
+      allow create, update: if isValidId(staffUid) && (
+        isAdmin() || (
+          isVerified() &&
+          request.auth.uid == staffUid &&
+          incoming().keys().hasAll(['uid', 'staffId', 'email', 'updatedAt']) &&
+          incoming().keys().hasOnly(['uid', 'staffId', 'email', 'updatedAt']) &&
+          incoming().uid == staffUid &&
+          ('email' in request.auth.token) &&
+          incoming().email == request.auth.token.email &&
+          isValidId(incoming().staffId) &&
+          exists(/databases/$(database)/documents/staffAccounts/$(incoming().staffId)) &&
+          get(/databases/$(database)/documents/staffAccounts/$(incoming().staffId)).data.email == request.auth.token.email &&
+          get(/databases/$(database)/documents/staffAccounts/$(incoming().staffId)).data.active == true
+        )
+      );
+      allow delete: if isValidId(staffUid) && (isAdmin() || (isVerified() && request.auth.uid == staffUid));
+    }
+
+    // One-off Visitor Gate Pass QR Codes (strict single check-in and single check-out state machine)
+    match /visitorPasses/{passId} {
+      allow get: if isValidId(passId) && (
+        isAdmin() ||
+        hasStaffPerm('gate_scanner') ||
+        (isVerified() && isOwnerData(existing()))
+      );
+      allow list: if isAdmin() ||
+        hasStaffPerm('gate_scanner') ||
+        (isVerified() && isOwnerData(existing()));
+      allow create: if isValidId(passId) &&
+        isVerified() &&
+        isValidVisitorPass(incoming()) &&
+        incoming().id == passId &&
+        incoming().status == 'Active' && (
+          isAdmin() ||
+          (
+            ('ownerUid' in incoming()) &&
+            incoming().ownerUid == request.auth.uid
+          )
+        );
+      allow update: if isValidId(passId) &&
+        isVerified() &&
+        isValidVisitorPass(incoming()) &&
+        incoming().id == passId &&
+        incoming().code == existing().code &&
+        incoming().sid == existing().sid && (
+          isAdmin() ||
+          (
+            // Resident can only revoke their own unused Active pass
+            isOwnerData(existing()) &&
+            existing().status == 'Active' &&
+            incoming().status == 'Revoked' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revokedAt', 'updatedAt'])
+          ) ||
+          (
+            // Gate guard staff can only perform one-off Active -> Checked In or Checked In -> Used transitions
+            hasStaffPerm('gate_scanner') && (
+              (
+                existing().status == 'Active' &&
+                incoming().status == 'Checked In' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'checkInAt', 'checkInByStaffId', 'checkInByName', 'gateNote', 'updatedAt'])
+              ) || (
+                existing().status == 'Checked In' &&
+                incoming().status == 'Used' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'checkOutAt', 'checkOutByStaffId', 'checkOutByName', 'gateNote', 'updatedAt'])
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(passId) && isAdmin();
     }
   }
 }

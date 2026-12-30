@@ -73,6 +73,7 @@ export const ResidentFormModal: React.FC<
   const [preferredName, setPreferredName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
+  const [dob, setDob] = useState('');
   const [cat, setCat] = useState<'Student' | 'Non-student resident'>('Student');
   const [academicYear, setAcademicYear] = useState<string>('');
   const [roomId, setRoomId] = useState('');
@@ -93,6 +94,7 @@ export const ResidentFormModal: React.FC<
       setPreferredName(editing.preferredName || '');
       setPhone(editing.phone || '');
       setEmail(editing.email || '');
+      setDob(editing.dob || '');
       setCat(editing.cat || 'Student');
       const yr =
         editing.academicYear ?? parseAcademicYearFromStage(editing.stg);
@@ -107,6 +109,7 @@ export const ResidentFormModal: React.FC<
       setPreferredName(prefill?.preferredName || prefill?.extra?.preferredName || '');
       setPhone(prefill?.phone || '');
       setEmail(prefill?.email || '');
+      setDob(prefill?.extra?.dob || '');
       setCat(prefill?.cat || 'Student');
       const yr =
         prefill?.extra?.academicYear ??
@@ -236,6 +239,7 @@ export const ResidentFormModal: React.FC<
           preferredName: preferredName.trim() || undefined,
           phone: phone.trim(),
           email: cleanEmail || undefined,
+          dob: dob.trim() || undefined,
           pref: prefill?.pref || 'WhatsApp',
           cat,
           academicYear: parsedYear ?? prefill?.extra?.academicYear,
@@ -302,6 +306,8 @@ export const ResidentFormModal: React.FC<
         if (prefill?.aid) {
           const app = d.apps.find((a) => a.id === prefill.aid);
           if (app) app.st = 'Admitted';
+          const bk = (d.publicBookings || []).find((b) => b.id === prefill.aid);
+          if (bk) bk.st = 'Admitted';
         }
         if (prefill?.rid) {
           const reg = d.regs.find((r) => r.id === prefill.rid);
@@ -333,6 +339,52 @@ export const ResidentFormModal: React.FC<
           }
         }
 
+        // Referral attribution: credit referring resident when their referred friend is admitted
+        const refCode = (prefill?.extra?.referredByCode || '').trim().toUpperCase();
+        if (refCode || prefill?.extra?.referredBySid) {
+          const referrer = d.students.find(
+            (s) =>
+              s.id !== id &&
+              ((prefill?.extra?.referredBySid && s.id === prefill.extra.referredBySid) ||
+                (refCode && (s.referralCode || s.un || '').toUpperCase() === refCode))
+          );
+          if (referrer) {
+            res.referredByCode = refCode || (referrer.referralCode || referrer.un || '').toUpperCase();
+            res.referredBySid = referrer.id;
+            referrer.referralAdmittedCount = (referrer.referralAdmittedCount || 0) + 1;
+            const autoGrant = d.showcase?.referralPriorityEnabled ?? d.cfg.referralPriorityEnabled ?? true;
+            if (autoGrant) {
+              referrer.referralPriorityBadge = true;
+              if (!referrer.referralRewardNote) {
+                referrer.referralRewardNote =
+                  d.showcase?.referralRewardText ||
+                  d.cfg.referralRewardText ||
+                  'Priority room selection badge unlocked for next semester.';
+              }
+            }
+            if (!Array.isArray(d.notifications)) d.notifications = [];
+            d.notifications.unshift({
+              id: `notif_ref_${uid()}`,
+              recipientRole: 'resident',
+              sid: referrer.id,
+              ...(referrer.ownerUid ? { ownerUid: referrer.ownerUid } : {}),
+              title: 'Referral admitted!',
+              body: `${cleanName} has been admitted using your referral code.${autoGrant ? ' Your Priority Room Selection badge is now active.' : ''}`,
+              category: 'Announcement',
+              linkTab: 'home',
+              createdAt: new Date().toISOString(),
+              read: false,
+              dedupeKey: `ref_admitted_${referrer.id}_${cleanName.toLowerCase().replace(/\s+/g, '_')}`,
+            });
+            d.log.push({
+              t: new Date().toISOString(),
+              m: `Referral credited to ${referrer.name} for admitting ${cleanName}`,
+              actor: 'Administrator',
+              cat: 'Resident',
+            });
+          }
+        }
+
         d.log.push({
           t: new Date().toISOString(),
           m: `Resident admitted: ${cleanName} (${un}) · ${room.name} · ${fmtMoney(finalRate, d.cfg.cur)}`,
@@ -357,6 +409,7 @@ export const ResidentFormModal: React.FC<
         target.preferredName = preferredName.trim() || undefined;
         target.phone = phone.trim();
         target.email = cleanEmail || undefined;
+        target.dob = dob.trim() || undefined;
         target.cat = cat;
         if (cat === 'Student' && parsedYear) {
           if (target.academicYear !== parsedYear) {
@@ -473,7 +526,7 @@ export const ResidentFormModal: React.FC<
           )}
         </div>
 
-        <div className="grid sm:grid-cols-2 gap-3">
+        <div className="grid sm:grid-cols-3 gap-3">
           <Field label="WhatsApp / phone number">
             <input
               value={phone}
@@ -482,12 +535,21 @@ export const ResidentFormModal: React.FC<
               className={inputCls}
             />
           </Field>
-          <Field label="Email address (unique permanent ID)">
+          <Field label="Email address (unique ID)">
             <input
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="resident@email.com"
+              className={inputCls}
+            />
+          </Field>
+          <Field label="Date of birth (birthday wishes)">
+            <input
+              type="date"
+              max={today()}
+              value={dob}
+              onChange={(e) => setDob(e.target.value)}
               className={inputCls}
             />
           </Field>

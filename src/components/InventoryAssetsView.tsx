@@ -42,7 +42,8 @@ import type {
   StockMovementType,
   SyncOutcome,
 } from '../types';
-import { Button, EmptyState, Field, Modal, StatCard, StatusLabel, inputCls } from './ui';
+import { BackButton, Button, EmptyState, Field, Modal, StatCard, StatusLabel, inputCls } from './ui';
+import { triggerConfetti } from '../lib/celebrate';
 
 type InvSubTab =
   | 'templates'
@@ -438,6 +439,7 @@ export const InventoryAssetsView: React.FC<{
       }
 
       setConductOpen(false);
+      triggerConfetti();
       notify(
         outcome.cloudStatus === 'synced'
           ? `Checkout inspection saved and synced (${finalOutcome}).`
@@ -854,6 +856,18 @@ export const InventoryAssetsView: React.FC<{
           </button>
         ))}
       </div>
+
+      {subTab !== 'inspections' && (
+        <div className="flex items-center justify-between gap-3 animate-slide-left">
+          <BackButton
+            onClick={() => setSubTab('inspections')}
+            label="Back to Inspections & Check-out"
+          />
+          <span className="text-xs text-[var(--ui-muted)] capitalize">
+            Viewing {subTab}
+          </span>
+        </div>
+      )}
 
       {/* SUB-TAB 1: INSPECTIONS & CHECK-OUT COMPARISON */}
       {subTab === 'inspections' && (

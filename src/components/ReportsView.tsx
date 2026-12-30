@@ -23,8 +23,13 @@ import {
   getAvailableSemesters,
   getAvailableYears,
 } from '../lib/reports';
+import {
+  computeEffectivePassStatus,
+  formatGateTime,
+  formatVisitDuration,
+} from '../lib/visitorPass';
 import type { HostelState, Payment, Resident } from '../types';
-import { Button, EmptyState, StatCard, StatusLabel, inputCls } from './ui';
+import { BackButton, Button, EmptyState, StatCard, StatusLabel, inputCls } from './ui';
 
 interface ReportsViewProps {
   state: HostelState;
@@ -54,6 +59,7 @@ type RegisterKey =
   | 'requests'
   | 'semesters'
   | 'rates'
+  | 'visitors'
   | 'audit';
 
 const REGISTER_OPTIONS: Array<{ key: RegisterKey; label: string }> = [
@@ -75,6 +81,7 @@ const REGISTER_OPTIONS: Array<{ key: RegisterKey; label: string }> = [
   { key: 'requests', label: 'Resident change requests' },
   { key: 'semesters', label: 'Semester archives & shifts' },
   { key: 'rates', label: 'Rental rate change history' },
+  { key: 'visitors', label: 'Visitor & gate security log' },
   { key: 'audit', label: 'Full administrative audit log' },
 ];
 
@@ -493,6 +500,40 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             ]),
         };
         break;
+      case 'visitors':
+        base = {
+          title: 'Visitor & gate security log',
+          columns: [
+            'Pass Code',
+            'Status',
+            'Visitor',
+            'Relationship',
+            'Responsible Resident',
+            'Room',
+            'Check-In',
+            'In Gate Staff',
+            'Check-Out',
+            'Out Gate Staff',
+            'Duration',
+          ],
+          rows: (state.visitorPasses || [])
+            .slice()
+            .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+            .map((p) => [
+              p.code,
+              computeEffectivePassStatus(p),
+              `${p.visitorName} (${p.visitorCategory})`,
+              p.visitorRelationship || '—',
+              `${p.hostName}${p.hostCode ? ` (${p.hostCode})` : ''}`,
+              p.hostRoom || '—',
+              p.checkInAt ? formatGateTime(p.checkInAt) : '—',
+              p.checkInByName || '—',
+              p.checkOutAt ? formatGateTime(p.checkOutAt) : '—',
+              p.checkOutByName || '—',
+              formatVisitDuration(p.checkInAt, p.checkOutAt),
+            ]),
+        };
+        break;
       case 'audit':
       default:
         base = {
@@ -546,6 +587,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       </div>
 
       {/* Top segmented navigation + global exports */}
+      {section !== 'period' && (
+        <div className="flex items-center justify-between gap-3 animate-slide-left no-print">
+          <BackButton onClick={() => setSection('period')} label="Back to Semester & Annual" />
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-3 no-print">
         <div className="flex flex-wrap gap-1 p-1 rounded-xl bg-[var(--ui-surface)] border border-[var(--ui-border)]">
           {(

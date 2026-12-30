@@ -12,6 +12,7 @@ import {
   AlertTriangle,
   UserX,
   UserCheck,
+  FileText,
 } from 'lucide-react';
 import {
   PLAN_LABELS,
@@ -41,7 +42,7 @@ import type {
   Resident,
   SyncOutcome,
 } from '../types';
-import { Button, Field, Modal, ProfileAvatar, StatusLabel, inputCls } from './ui';
+import { BackButton, Button, Field, Modal, ProfileAvatar, StatusLabel, inputCls } from './ui';
 
 interface ResidentDetailModalProps {
   open: boolean;
@@ -58,6 +59,7 @@ interface ResidentDetailModalProps {
   onReversePayment: (payment: Payment) => void;
   onIssuedPassword: (resident: Resident, tempPw: string) => void;
   onIssuedActivation?: (resident: Resident, activationCode: string) => void;
+  onOpenSponsorStatement?: (resident: Resident) => void;
 }
 
 export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
@@ -75,6 +77,7 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
   onReversePayment,
   onIssuedPassword,
   onIssuedActivation,
+  onOpenSponsorStatement,
 }) => {
   const [subTab, setSubTab] = useState<'summary' | 'payments' | 'damages' | 'profile'>('summary');
   const [idReason, setIdReason] = useState('');
@@ -83,6 +86,7 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
   const [issuingPw, setIssuingPw] = useState(false);
   const [prefNameDraft, setPrefNameDraft] = useState('');
   const [yearDraft, setYearDraft] = useState('');
+  const [dobDraft, setDobDraft] = useState('');
   const [reactivateOpen, setReactivateOpen] = useState(false);
   const [reactRoomId, setReactRoomId] = useState('');
   const [reactPlan, setReactPlan] = useState<RentalPlan>('monthly');
@@ -94,6 +98,7 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
   React.useEffect(() => {
     if (!resident || !open) return;
     setPrefNameDraft(resident.preferredName || '');
+    setDobDraft(resident.dob || '');
     const yr = resident.academicYear ?? parseAcademicYearFromStage(resident.stg);
     setYearDraft(yr ? String(yr) : '');
     setReactivateOpen(false);
@@ -298,6 +303,7 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
       const target = d.students.find((x) => x.id === resident.id);
       if (!target) return;
       target.preferredName = prefNameDraft.trim() || undefined;
+      target.dob = dobDraft.trim() || undefined;
       if (target.cat !== 'Non-student resident') {
         target.academicYear = parsedYear;
         if (parsedYear) {
@@ -307,12 +313,12 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
       }
       d.log.push({
         t: new Date().toISOString(),
-        m: `Updated profile/year for ${target.name}${parsedYear ? ` (Year ${parsedYear})` : ''}`,
+        m: `Updated profile/DOB/year for ${target.name}${parsedYear ? ` (Year ${parsedYear})` : ''}`,
         actor: 'Administrator',
         cat: 'Resident',
       });
     });
-    if (ok) notify('Preferred name and academic year updated.', 'success');
+    if (ok) notify('Profile details, date of birth, and academic year updated.', 'success');
   };
 
   const handleReactivateResident = (e: React.FormEvent) => {
@@ -494,6 +500,14 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
                 {resident.clearanceStatus}
               </StatusLabel>
             )}
+            {resident.referralPriorityBadge && (
+              <StatusLabel tone="teal">Priority room selection</StatusLabel>
+            )}
+            {resident.referredByCode && (
+              <span className="text-xs text-[var(--ui-muted)]">
+                Referred via {resident.referredByCode}
+              </span>
+            )}
             {resident.notice && (
               <span className="text-xs text-[var(--ui-muted)]">
                 Notice given {resident.notice} · Leaving {resident.leave}
@@ -521,9 +535,7 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
                   Preserves all historical payments, receipts, damages &amp; balance. Posts only the new semester/month rental agreement.
                 </p>
               </div>
-              <Button type="button" variant="ghost" size="sm" onClick={() => setReactivateOpen(false)}>
-                Cancel
-              </Button>
+              <BackButton onClick={() => setReactivateOpen(false)} label="Back" />
             </div>
             <div className="grid sm:grid-cols-2 gap-3">
               <Field label="Room allocation *">
@@ -703,6 +715,16 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
           >
             Record refund
           </Button>
+          {onOpenSponsorStatement && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => onOpenSponsorStatement(resident)}
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Sponsor statement
+            </Button>
+          )}
           {fin.isDefaulter && resident.phone && (
             <a
               href={waLink(resident.phone, reminderMsg, state.cfg.cc)}
@@ -741,6 +763,12 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
             </button>
           ))}
         </div>
+
+        {subTab !== 'summary' && (
+          <div className="flex items-center justify-between gap-2 animate-slide-left">
+            <BackButton onClick={() => setSubTab('summary')} label="Back to Schedule & Summary" />
+          </div>
+        )}
 
         {subTab === 'summary' && (
           <div className="space-y-3">
@@ -922,6 +950,7 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
                 <div className="font-semibold text-[var(--ui-heading)]">Personal &amp; academic</div>
                 <div>Category: {resident.cat || 'Student'}</div>
                 <div>Preferred name: {resident.preferredName || resident.name.split(' ')[0]}</div>
+                <div>Date of birth: {resident.dob || 'Not recorded'}</div>
                 <div>Phone: {resident.phone || '-'}</div>
                 <div>Email: {resident.email || '-'}</div>
                 <div>
@@ -966,14 +995,23 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
 
             <div className="rounded-lg border border-[var(--ui-border)] bg-[var(--ui-surface-subtle)] p-3.5 space-y-2.5">
               <div className="font-semibold text-[var(--ui-heading)]">
-                Quick update: Preferred greeting name &amp; academic year
+                Quick update: Greeting name, Date of Birth &amp; academic year
               </div>
-              <div className="grid sm:grid-cols-3 gap-2 items-end">
+              <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2 items-end">
                 <Field label="Preferred first name">
                   <input
                     value={prefNameDraft}
                     onChange={(e) => setPrefNameDraft(e.target.value)}
                     placeholder="First name / nickname"
+                    className={inputCls}
+                  />
+                </Field>
+                <Field label="Date of birth">
+                  <input
+                    type="date"
+                    max={today()}
+                    value={dobDraft}
+                    onChange={(e) => setDobDraft(e.target.value)}
                     className={inputCls}
                   />
                 </Field>
@@ -996,7 +1034,7 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
                   <div />
                 )}
                 <Button variant="secondary" size="sm" onClick={handleSaveAcademicProfile}>
-                  Save name / year
+                  Save profile
                 </Button>
               </div>
             </div>
@@ -1180,9 +1218,7 @@ export const ResidentDetailModal: React.FC<ResidentDetailModalProps> = ({
                 </Button>
               )}
             </div>
-            <Button variant="ghost" size="sm" onClick={onClose}>
-              Close
-            </Button>
+            <BackButton onClick={onClose} label="Back to Residents" />
           </div>
         </div>
       </div>

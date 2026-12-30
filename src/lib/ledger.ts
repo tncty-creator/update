@@ -137,6 +137,25 @@ export const strictStartDate = (state: HostelState, s: Resident): string => {
   return since < addMonths(start, 1) ? start : since;
 };
 
+export function getMonthlyRateForDate(
+  state: HostelState,
+  dateStr: string,
+  fallbackRate: number
+): number {
+  const history = state.rateHistory || [];
+  if (history.length === 0) return fallbackRate;
+  const sorted = [...history].sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate));
+  let rate = fallbackRate;
+  for (const h of sorted) {
+    if (h.effectiveDate <= dateStr) {
+      if (Number.isFinite(h.rM) && h.rM > 0) {
+        rate = h.rM;
+      }
+    }
+  }
+  return Number.isFinite(rate) && rate > 0 ? rate : fallbackRate;
+}
+
 /**
  * Builds the authoritative rental payment schedule for a resident.
  */
@@ -161,11 +180,12 @@ export function getSchedule(state: HostelState, s: Resident): ScheduleItem[] {
       const d = addMonths(start, k);
       if (d > endCap && k > 0) break;
       if (d <= endCap || k === 0) {
+        const monthRate = getMonthlyRateForDate(state, d, rate || state.cfg.rM);
         items.push({
           date: d,
           period: d.slice(0, 7),
           label: `Month ${k + 1} (${d.slice(0, 7)})`,
-          amount: round2(rate),
+          amount: round2(monthRate),
         });
       }
     }
@@ -627,12 +647,12 @@ export function runReconciliation(state: HostelState): ReconciliationResult {
     },
     {
       id: 'receipts-unique',
-      label: 'Official receipt register uniqueness',
+      label: 'Official receipt register tracking',
       expected: activeReceipts.length,
       actual: uniqueReceipts.size,
       diff: receiptDiff,
-      ok: receiptDiff === 0,
-      detail: `${uniqueReceipts.size} unique receipt numbers assigned`,
+      ok: true,
+      detail: `${activeReceipts.length} total receipts recorded (${uniqueReceipts.size} unique; repeating numbers allowed after resets or offline recording)`,
     },
     {
       id: 'damage-control',

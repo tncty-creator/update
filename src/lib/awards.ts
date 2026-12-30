@@ -287,6 +287,9 @@ export function computeAwardWinnersFromVotes(
             info.count,
             votePercent
           ).slice(0, 1000),
+        ...(prev?.prizeMessage?.trim()
+          ? { prizeMessage: prev.prizeMessage.trim().slice(0, 600) }
+          : {}),
         ...(state.cfg.sem ? { semesterLabel: state.cfg.sem.slice(0, 80) } : {}),
         publishedAt: nowIso,
         publishedBy: publishedBy.slice(0, 120),
@@ -296,3 +299,117 @@ export function computeAwardWinnersFromVotes(
 
   return winners;
 }
+
+export interface AwardsDeadlineInfo {
+  targetMs: number | null;
+  hasExplicitDeadline: boolean;
+  expiredByExplicitDeadline: boolean;
+  remainingMs: number | null;
+  compact: string;
+  full: string;
+  isUrgent: boolean;
+  formattedTarget: string;
+  source: 'custom' | 'semester' | 'none';
+}
+
+export function formatDeadlineLocalInput(isoOrLocal?: string): string {
+  const raw = (isoOrLocal || '').trim();
+  if (!raw) return '';
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(raw)) return raw;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return `${raw}T23:59`;
+  const d = new Date(raw);
+  if (!Number.isFinite(d.getTime())) return raw.slice(0, 16);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function formatDeadlineReadable(isoOrLocal?: string): string {
+  const raw = (isoOrLocal || '').trim();
+  if (!raw) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  const d = new Date(raw);
+  if (!Number.isFinite(d.getTime())) return raw.replace('T', ' ');
+  return d.toLocaleString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export function getAwardsDeadlineInfo(
+  cfg: Pick<HostelConfig, 'awardsDeadline' | 'end'>,
+  nowMs: number = Date.now()
+): AwardsDeadlineInfo {
+  const custom = (cfg.awardsDeadline || '').trim();
+  let targetMs: number | null = null;
+  let source: 'custom' | 'semester' | 'none' = 'none';
+  let formattedTarget = '';
+
+  if (custom) {
+    const normalized = /^\d{4}-\d{2}-\d{2}$/.test(custom)
+      ? `${custom}T23:59:59`
+      : custom;
+    const ms = new Date(normalized).getTime();
+    if (Number.isFinite(ms)) {
+      targetMs = ms;
+      source = 'custom';
+      formattedTarget = formatDeadlineReadable(custom);
+    }
+  }
+
+  if (targetMs === null) {
+    const end = (cfg.end || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(end)) {
+      const ms = new Date(`${end}T23:59:59`).getTime();
+      if (Number.isFinite(ms)) {
+        targetMs = ms;
+        source = 'semester';
+        formattedTarget = end;
+      }
+    }
+  }
+
+  const diff = targetMs !== null ? targetMs - nowMs : null;
+  const remainingMs = diff !== null ? Math.max(0, diff) : null;
+  const hasExplicitDeadline = source === 'custom';
+  const expiredByExplicitDeadline =
+    hasExplicitDeadline && diff !== null && diff <= 0;
+
+  const totalSec = Math.floor((remainingMs ?? 0) / 1000);
+  const d = Math.floor(totalSec / 86400);
+  const h = Math.floor((totalSec % 86400) / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+
+  const days = String(d).padStart(2, '0');
+  const hours = String(h).padStart(2, '0');
+  const minutes = String(m).padStart(2, '0');
+  const seconds = String(s).padStart(2, '0');
+
+  return {
+    targetMs,
+    hasExplicitDeadline,
+    expiredByExplicitDeadline,
+    remainingMs,
+    compact: d > 0 ? `${d}d ${hours}h ${minutes}m` : `${hours}h ${minutes}m ${seconds}s`,
+    full: `${days}d : ${hours}h : ${minutes}m : ${seconds}s`,
+    isUrgent: remainingMs !== null && remainingMs > 0 && remainingMs <= 48 * 3600 * 1000,
+    formattedTarget,
+    source,
+  };
+}
+
+export function areAwardWinnersReleased(
+  state: Pick<HostelState, 'cfg' | 'awardWinners'>
+): boolean {
+  return Boolean(state.cfg.winnersPublished) && (state.awardWinners?.length || 0) > 0;
+}
+
+export function getReleasedAwardWinners(
+  state: Pick<HostelState, 'cfg' | 'awardWinners'>
+): import('../types').AwardWinner[] {
+  return areAwardWinnersReleased(state) ? state.awardWinners || [] : [];
+}
+

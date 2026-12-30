@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { CalendarDays, Plus, Edit3, Trash2, Megaphone, MapPin, Clock } from 'lucide-react';
+import { CalendarDays, Plus, Edit3, Trash2, MapPin, Clock, Cake } from 'lucide-react';
 import { addDays, today, uid } from '../lib/constants';
+import { isBirthdayOnDate } from '../lib/notifications';
 import type { HostelEvent, HostelEventCategory, HostelState } from '../types';
 import { Button, EmptyState, Field, Modal, StatusLabel, inputCls } from './ui';
 
@@ -161,6 +162,34 @@ export const CalendarEventsView: React.FC<CalendarEventsViewProps> = ({
     return cells;
   }, [selectedMonth]);
 
+  const activeResidentsWithDob = useMemo(
+    () => (state.students || []).filter((s) => !s.former && Boolean(s.dob)),
+    [state.students]
+  );
+
+  const monthBirthdays = useMemo(() => {
+    const [yrStr, moStr] = selectedMonth.split('-');
+    return activeResidentsWithDob
+      .map((s) => {
+        const parts = (s.dob || '').split('-');
+        const m = parts.length >= 3 ? parts[1] : parts[0];
+        const d = parts.length >= 3 ? parts[2] : parts[1];
+        if (m !== moStr || !d) return null;
+        return {
+          resident: s,
+          iso: `${yrStr}-${m}-${d.padStart(2, '0')}`,
+          dayNum: Number(d) || 1,
+        };
+      })
+      .filter((x): x is { resident: (typeof activeResidentsWithDob)[number]; iso: string; dayNum: number } => Boolean(x))
+      .sort((a, b) => a.dayNum - b.dayNum);
+  }, [activeResidentsWithDob, selectedMonth]);
+
+  const todaysBirthdays = useMemo(
+    () => activeResidentsWithDob.filter((s) => isBirthdayOnDate(s.dob, today())),
+    [activeResidentsWithDob]
+  );
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -242,6 +271,9 @@ export const CalendarEventsView: React.FC<CalendarEventsViewProps> = ({
             const dayEvents = filteredEvents.filter(
               (ev) => ev.date === cell.iso || (ev.endDate && cell.iso! >= ev.date && cell.iso! <= ev.endDate)
             );
+            const dayBirthdays = activeResidentsWithDob.filter((s) =>
+              isBirthdayOnDate(s.dob, cell.iso!)
+            );
             const isToday = cell.iso === today();
             return (
               <div
@@ -266,6 +298,20 @@ export const CalendarEventsView: React.FC<CalendarEventsViewProps> = ({
                       Sem End
                     </div>
                   )}
+                  {dayBirthdays.slice(0, 2).map((bRes) => (
+                    <div
+                      key={`bday_${bRes.id}`}
+                      className="truncate rounded bg-[#C6A15B] text-[#0D2F2D] px-1 py-0.5 text-[9px] font-semibold"
+                      title={`Birthday: ${bRes.name} (automatic Happy Birthday wish sent)`}
+                    >
+                      🎂 {bRes.preferredName || bRes.name.split(' ')[0]}
+                    </div>
+                  ))}
+                  {dayBirthdays.length > 2 && (
+                    <div className="text-[9px] text-[#9A762B] dark:text-[#F5D06B]">
+                      +{dayBirthdays.length - 2} birthday(s)
+                    </div>
+                  )}
                   {dayEvents.slice(0, 2).map((ev) => (
                     <button
                       key={ev.id}
@@ -285,6 +331,52 @@ export const CalendarEventsView: React.FC<CalendarEventsViewProps> = ({
             );
           })}
         </div>
+      </div>
+
+      {/* Resident Birthdays This Month & Automatic Greeting Status */}
+      <div className="rounded-2xl border border-[#E6D5AE] dark:border-[#6E5322] bg-gradient-to-r from-[#FCF7EC] to-[#EFF7F5] dark:from-[#261E0F] dark:to-[#102927] p-4 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Cake size={17} className="text-[#9A762B] dark:text-[#F5D06B]" />
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Resident Birthdays in {selectedMonth} ({monthBirthdays.length})
+            </h3>
+          </div>
+          <span className="text-[11px] font-medium text-[#226B4C] dark:text-[#7AD3A8]">
+            Automatic Happy Birthday wish sent to portal on birthday
+          </span>
+        </div>
+
+        {todaysBirthdays.length > 0 && (
+          <div className="rounded-xl border border-[#C6A15B]/60 bg-white/80 dark:bg-slate-900/50 px-3 py-2 text-xs text-slate-800 dark:text-slate-100">
+            <span className="font-bold text-[#8A641E] dark:text-[#F5D06B]">Celebrating today: </span>
+            {todaysBirthdays.map((r) => r.name).join(', ')} — automated birthday greeting active in their notification center.
+          </div>
+        )}
+
+        {monthBirthdays.length === 0 ? (
+          <p className="text-xs text-slate-600 dark:text-slate-300">
+            No resident birthdays recorded for {selectedMonth}. Add a resident&apos;s Date of Birth when creating or editing their profile to schedule automatic birthday greetings.
+          </p>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {monthBirthdays.map(({ resident: bRes, iso }) => {
+              const roomName = state.rooms.find((rm) => rm.id === bRes.room)?.name || bRes.room;
+              return (
+                <div
+                  key={bRes.id}
+                  className="inline-flex items-center gap-2 rounded-xl border border-[#C6A15B]/45 bg-white/90 dark:bg-slate-900/70 px-3 py-1.5 text-xs"
+                >
+                  <span>🎂</span>
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">{bRes.name}</span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {iso}{roomName ? ` · ${roomName}` : ''}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Upcoming List */}

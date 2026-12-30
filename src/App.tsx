@@ -14,6 +14,15 @@ import {
   type CloudSyncState,
 } from './components/PWAControls';
 import { ResidentPortal } from './components/ResidentPortal';
+import { ShowcaseView } from './components/ShowcaseView';
+import { StaffPortal } from './components/StaffPortal';
+import { normalizeReferralCode } from './lib/showcase';
+import {
+  bindStaffGoogleAccount,
+  fetchStaffAccountByGoogleUser,
+  normalizeVisitorPassCode,
+} from './lib/visitorPass';
+import { SponsorStatementPublicPage } from './components/SponsorStatementView';
 import { SyncConflictModal } from './components/SyncConflictModal';
 import { BrandLogo, Toast } from './components/ui';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
@@ -95,6 +104,56 @@ export default function App() {
   const [state, setState] = useState<HostelState>(() => loadState());
   const stateRef = useRef<HostelState>(state);
   stateRef.current = state;
+
+  const [statementToken, setStatementToken] = useState<string | null>(() => {
+    try {
+      const val = new URLSearchParams(window.location.search).get('statement');
+      return val && val.trim() ? val.trim() : null;
+    } catch {
+      return null;
+    }
+  });
+
+  const handleExitStatement = useCallback(() => {
+    setStatementToken(null);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('statement');
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const [referralCodeParam, setReferralCodeParam] = useState<string | null>(() => {
+    try {
+      return normalizeReferralCode(new URLSearchParams(window.location.search).get('ref'));
+    } catch {
+      return null;
+    }
+  });
+  const [gatePassParam, setGatePassParam] = useState<string | null>(() => {
+    try {
+      const raw = new URLSearchParams(window.location.search).get('gatepass');
+      return raw ? normalizeVisitorPassCode(raw) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [showcaseOpen, setShowcaseOpen] = useState<boolean>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('statement')) return false;
+      if (params.get('activate')) return false;
+      if (params.get('gatepass')) return false;
+      const view = params.get('view');
+      const ref = normalizeReferralCode(params.get('ref'));
+      return view === 'showcase' || Boolean(ref);
+    } catch {
+      return false;
+    }
+  });
+  const [openRegFromShowcase, setOpenRegFromShowcase] = useState(false);
 
   const [session, setSession] = useState<AuthSession | null>(null);
   const sessionRef = useRef<AuthSession | null>(session);
@@ -402,26 +461,32 @@ export default function App() {
     [applySyncResult, notify]
   );
 
-  // Automatic retry whenever connection is restored while authenticated
+  const prevOnlineRef = useRef<boolean>(navigator.onLine);
+
+  // Automatic retry strictly when connection recovers from offline while authenticated
   useEffect(() => {
+    const wasOffline = !prevOnlineRef.current;
+    prevOnlineRef.current = isOnline;
+
     if (!cloudUser || !cloudUser.emailVerified) return;
     if (!isOnline) {
       setSyncState('offline');
       return;
     }
-    if (getPendingSyncCount() > 0) {
-      void flushQueueIfNeeded(cloudIsAdmin, cloudUser, true);
-    } else if (conflicts.length > 0) {
-      setSyncState('conflict');
-    } else if (syncState === 'offline') {
-      setSyncState('synced');
+    if (wasOffline) {
+      if (getPendingSyncCount() > 0) {
+        void flushQueueIfNeeded(cloudIsAdmin, cloudUser, true);
+      } else if (conflicts.length > 0) {
+        setSyncState('conflict');
+      } else {
+        setSyncState('synced');
+      }
     }
   }, [
     isOnline,
     cloudUser,
     cloudIsAdmin,
     conflicts.length,
-    syncState,
     flushQueueIfNeeded,
   ]);
 
@@ -725,7 +790,11 @@ export default function App() {
       }, remaining);
     };
 
+    let lastActivityHandledAt = 0;
     const onActivity = () => {
+      const now = Date.now();
+      if (now - lastActivityHandledAt < 5000) return;
+      lastActivityHandledAt = now;
       touchPersistedSessionActivity();
       scheduleLock();
     };
@@ -893,6 +962,50 @@ export default function App() {
         setSession(nextSess);
         persistActiveSession(nextSess, 'google', user);
       } else {
+        // Check if this verified Google account is linked to an admin-created Staff Portal account
+        const staffAccount = await fetchStaffAccountByGoogleUser(user);
+        if (staffAccount) {
+          if (!staffAccount.active) {
+            notify(
+              'Your staff portal access is currently suspended. Contact the administrator.',
+              'error'
+            );
+            return;
+          }
+          await bindStaffGoogleAccount(staffAccount, user);
+          const nowIso = new Date().toISOString();
+          const linkedStaff = {
+            ...staffAccount,
+            ownerUid: user.uid,
+            lastLoginAt: nowIso,
+          };
+          const nextCopy = JSON.parse(JSON.stringify(workingState)) as HostelState;
+          const staffList = [...(nextCopy.staffAccounts || [])];
+          const sIdx = staffList.findIndex((s) => s.id === linkedStaff.id);
+          if (sIdx >= 0) staffList[sIdx] = linkedStaff;
+          else staffList.unshift(linkedStaff);
+          nextCopy.staffAccounts = staffList;
+          saveState(nextCopy);
+          lastStorageRawRef.current = localStorage.getItem(STORAGE_KEY);
+          stateRef.current = nextCopy;
+          setState(nextCopy);
+
+          setOnboardingOpen(false);
+          const staffSess: AuthSession = {
+            role: 'staff',
+            staffId: linkedStaff.id,
+            permissions: linkedStaff.permissions,
+            verifiedFactors: 1,
+            authMethod: 'google',
+          };
+          setSession(staffSess);
+          persistActiveSession(staffSess, 'google', user);
+          notify(
+            `Signed in as ${linkedStaff.name} (${linkedStaff.roleLabel}).`,
+            'success'
+          );
+          return;
+        }
         setOnboardingOpen(true);
         notify(
           `Welcome to TNCTY Hostel! Complete the 3-step check-in below using ${user.email || 'your Google account'}.`,
@@ -1624,6 +1737,15 @@ export default function App() {
     }
   }, [cloudUser]);
 
+  if (statementToken) {
+    return (
+      <SponsorStatementPublicPage
+        token={statementToken}
+        onExit={handleExitStatement}
+      />
+    );
+  }
+
   if (!authReady) {
     return (
       <div className="min-h-screen bg-[var(--ui-canvas)] text-[var(--ui-ink)] flex flex-col items-center justify-center p-6 text-center">
@@ -1679,6 +1801,25 @@ export default function App() {
           }}
           notify={notify}
         />
+      ) : !session && showcaseOpen ? (
+        <ShowcaseView
+          state={state}
+          initialReferralCode={referralCodeParam}
+          onGoToLogin={(opts) => {
+            if (opts?.referralCode) setReferralCodeParam(normalizeReferralCode(opts.referralCode));
+            setOpenRegFromShowcase(Boolean(opts?.openRegistration));
+            setShowcaseOpen(false);
+          }}
+          onLocalBooking={(booking) => {
+            updateState((d) => {
+              if (!Array.isArray(d.publicBookings)) d.publicBookings = [];
+              if (!d.publicBookings.some((b) => b.id === booking.id)) {
+                d.publicBookings.unshift(booking);
+              }
+            });
+          }}
+          notify={notify}
+        />
       ) : !session ? (
         <LoginView
           state={state}
@@ -1690,6 +1831,13 @@ export default function App() {
           authReady={authReady}
           syncState={syncState}
           onStartCheckIn={() => setOnboardingOpen(true)}
+          onOpenShowcase={(refCode) => {
+            if (refCode) setReferralCodeParam(normalizeReferralCode(refCode));
+            setOpenRegFromShowcase(false);
+            setShowcaseOpen(true);
+          }}
+          initialReferralCode={referralCodeParam}
+          initialOpenReg={openRegFromShowcase}
           onLoadSample={handleLoadSample}
           notify={notify}
         />
@@ -1703,6 +1851,7 @@ export default function App() {
           onSignOut={handleSignOut}
           notify={notify}
           syncState={syncState}
+          cloudUid={cloudUser?.uid || null}
           cloudEmail={cloudUser?.email || null}
           cloudIsAdmin={cloudIsAdmin}
           lastCloudSync={lastCloudSync}
@@ -1715,6 +1864,22 @@ export default function App() {
           onOpenConflicts={() => setConflictModalOpen(true)}
           onPreviewTheme={handlePreviewTheme}
           onRevertThemePreview={handleRevertThemePreview}
+          initialGatePassCode={gatePassParam}
+        />
+      ) : session.role === 'staff' ? (
+        <StaffPortal
+          state={state}
+          staffId={session.staffId || ''}
+          cloudLinked={Boolean(cloudUser)}
+          cloudUid={cloudUser?.uid || null}
+          initialGatePassCode={gatePassParam}
+          updateState={updateState}
+          updateStateAndSync={updateStateAndSync}
+          onSignOut={() => {
+            setGatePassParam(null);
+            handleSignOut();
+          }}
+          notify={notify}
         />
       ) : (
         <ResidentPortal
@@ -1730,6 +1895,7 @@ export default function App() {
           onSignOut={handleSignOut}
           notify={notify}
           syncState={syncState}
+          cloudUid={cloudUser?.uid || null}
           cloudEmail={cloudUser?.email || null}
           pendingSyncCount={pendingSyncCount}
           conflictCount={conflicts.length}

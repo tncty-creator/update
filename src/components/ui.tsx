@@ -1,6 +1,32 @@
 import React, { useEffect } from 'react';
-import { X, AlertTriangle, CheckCircle2, Info } from 'lucide-react';
+import { X, AlertTriangle, CheckCircle2, Info, ChevronLeft } from 'lucide-react';
 import { LOGO_SRC, initials } from '../lib/constants';
+
+export const BackButton: React.FC<{
+  onClick: () => void;
+  label?: string;
+  className?: string;
+  variant?: 'light' | 'dark' | 'ghost';
+}> = ({ onClick, label = 'Back', className = '', variant = 'light' }) => {
+  const styles =
+    variant === 'dark'
+      ? 'bg-white/12 hover:bg-white/20 text-white border-white/20 hover:border-white/30'
+      : variant === 'ghost'
+        ? 'bg-transparent text-[var(--ui-muted)] hover:text-[var(--ui-heading)] hover:bg-[var(--ui-surface-subtle)] border-transparent'
+        : 'bg-[var(--ui-surface)] hover:bg-[var(--ui-surface-subtle)] text-[var(--ui-heading)] border-[var(--ui-border)] shadow-xs hover:border-[var(--ui-accent)]';
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold tracking-wide transition-[transform,colors,border-color] duration-150 hover:-translate-x-0.5 active:translate-x-0 active:scale-95 cursor-pointer shrink-0 select-none group ${styles} ${className}`}
+      title={`Go back (${label})`}
+    >
+      <ChevronLeft className="w-4 h-4 text-[var(--ui-accent)] group-hover:-translate-x-0.5 transition-transform duration-200 shrink-0" />
+      <span>{label}</span>
+    </button>
+  );
+};
 
 export const BrandLogo: React.FC<{
   className?: string;
@@ -63,7 +89,7 @@ export const Button: React.FC<ButtonProps> = ({
   ...props
 }) => {
   const base =
-    'inline-flex items-center justify-center gap-2 font-medium whitespace-nowrap shrink-0 rounded-lg border transition-all duration-150 cursor-pointer select-none active:scale-[0.97] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100';
+    'inline-flex items-center justify-center gap-2 font-medium whitespace-nowrap shrink-0 rounded-lg border transition-[transform,colors,border-color,background-color] duration-150 cursor-pointer select-none active:scale-[0.97] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100';
 
   const sizes: Record<string, string> = {
     sm: 'px-3 py-1.5 text-xs',
@@ -168,7 +194,7 @@ export const Modal: React.FC<{
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px] animate-backdrop-in overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 animate-backdrop-in overflow-y-auto print:static print:bg-white print:p-0 print:overflow-visible"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -286,7 +312,7 @@ export const StatCard: React.FC<{
           : 'text-[var(--ui-heading)]';
 
   const interactive = onClick
-    ? 'cursor-pointer hover:border-[var(--ui-accent)] hover:bg-[var(--ui-surface-subtle)] active:scale-[0.99] transition-all duration-150 text-left w-full'
+    ? 'cursor-pointer hover:border-[var(--ui-accent)] hover:bg-[var(--ui-surface-subtle)] active:scale-[0.99] transition-[transform,colors,border-color] duration-150 text-left w-full'
     : 'text-left w-full';
 
   const Wrapper = onClick ? 'button' : 'div';
@@ -295,7 +321,7 @@ export const StatCard: React.FC<{
     <Wrapper
       type={onClick ? 'button' : undefined}
       onClick={onClick}
-      className={`bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-4 flex flex-col justify-between gap-2 ${interactive}`}
+      className={`bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-4 flex flex-col justify-between gap-2 card-hover ${interactive}`}
     >
       <div className="flex items-start justify-between gap-2 w-full">
         <span className="text-xs font-medium text-[var(--ui-muted)] leading-snug">
@@ -328,7 +354,7 @@ export const EmptyState: React.FC<{
   description: string;
   action?: React.ReactNode;
 }> = ({ title, description, action }) => (
-  <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-8 text-center flex flex-col items-center gap-2">
+  <div className="bg-[var(--ui-surface)] border border-[var(--ui-border)] rounded-xl p-8 text-center flex flex-col items-center gap-2 animate-view-in">
     <h4 className="text-sm font-semibold text-[var(--ui-heading)]">{title}</h4>
     <p className="text-xs text-[var(--ui-muted)] max-w-sm leading-relaxed">
       {description}

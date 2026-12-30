@@ -15,6 +15,10 @@ import {
   Eye,
   CheckCircle2,
   Images,
+  ShieldAlert,
+  Sparkles,
+  Palette,
+  Settings as SettingsIcon,
 } from 'lucide-react';
 import {
   PLAN_LABELS,
@@ -65,6 +69,10 @@ interface SettingsPanelProps {
   onChangeSampleScenario?: (scenario: SampleScenario) => void;
   onResetSampleResident?: () => void;
   onApproveSamplePending?: () => void;
+  activeSection?: 'general' | 'greetings' | 'customize';
+  onSectionChange?: (section: 'general' | 'greetings' | 'customize') => void;
+  greetingsContent?: React.ReactNode;
+  customizeContent?: React.ReactNode;
 }
 
 export const SettingsPanel: React.FC<SettingsPanelProps> = ({
@@ -94,7 +102,21 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   onChangeSampleScenario,
   onResetSampleResident,
   onApproveSamplePending,
+  activeSection = 'general',
+  onSectionChange,
+  greetingsContent,
+  customizeContent,
 }) => {
+  const [localSection, setLocalSection] = useState<'general' | 'greetings' | 'customize'>(activeSection);
+  const currentSection = onSectionChange ? activeSection : localSection;
+  const setSection = (sec: 'general' | 'greetings' | 'customize') => {
+    if (onSectionChange) onSectionChange(sec);
+    else setLocalSection(sec);
+  };
+  const [cfgCurfewTime, setCfgCurfewTime] = useState(state.cfg.visitorCurfewTime || '21:00');
+  const [cfgMaxVisitHours, setCfgMaxVisitHours] = useState(String(state.cfg.visitorMaxDurationHours ?? 4));
+  const [cfgBackupDays, setCfgBackupDays] = useState(String(state.cfg.backupReminderDays ?? 7));
+
   const [cfgName, setCfgName] = useState(state.cfg.name);
   const [cfgSlogan, setCfgSlogan] = useState(state.cfg.slogan);
   const [cfgLocation, setCfgLocation] = useState(state.cfg.location);
@@ -153,6 +175,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     setSemStatus(state.cfg.semesterStatus === 'holiday' ? 'holiday' : 'active');
     setHolidayNote(state.cfg.holidayNotice || '');
     setRentalAdjNote(state.cfg.rentalAdjustmentNotice || '');
+    setCfgCurfewTime(state.cfg.visitorCurfewTime || '21:00');
+    setCfgMaxVisitHours(String(state.cfg.visitorMaxDurationHours ?? 4));
+    setCfgBackupDays(String(state.cfg.backupReminderDays ?? 7));
   }, [
     state.cfg.name,
     state.cfg.slogan,
@@ -171,6 +196,9 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     state.cfg.semesterStatus,
     state.cfg.holidayNotice,
     state.cfg.rentalAdjustmentNotice,
+    state.cfg.visitorCurfewTime,
+    state.cfg.visitorMaxDurationHours,
+    state.cfg.backupReminderDays,
   ]);
 
   const paymentMethods = state.cfg.paymentMethods || [];
@@ -407,11 +435,52 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
   };
 
   const handleDownloadBackup = () => {
-    downloadJson(state, `tncty-hostel-backup-${today()}.json`);
+    const dt = today();
+    downloadJson(state, `tncty-hostel-backup-${dt}.json`);
     updateState((d) => {
-      d.cfg.lastDl = today();
+      d.cfg.lastDl = dt;
+      d.cfg.lastBackupDate = dt;
     });
     notify('Backup JSON file downloaded.', 'success');
+  };
+
+  const handleSaveSecurityAndBackup = () => {
+    const curfew = /^\d{2}:\d{2}$/.test(cfgCurfewTime.trim()) ? cfgCurfewTime.trim() : '21:00';
+    const maxHrs = Math.max(0.5, Math.min(24, Number(cfgMaxVisitHours) || 4));
+    const remindDays = Math.max(1, Math.min(90, Math.round(Number(cfgBackupDays) || 7)));
+    const ok = updateState((d) => {
+      d.cfg.visitorCurfewTime = curfew;
+      d.cfg.visitorMaxDurationHours = maxHrs;
+      d.cfg.backupReminderDays = remindDays;
+      d.log.push({
+        t: new Date().toISOString(),
+        m: `Security & backup schedule updated (Curfew ${curfew}, Max visit ${maxHrs}h, Backup reminder every ${remindDays}d)`,
+        actor: 'Administrator',
+        cat: 'Security',
+      });
+    });
+    if (ok) notify('Security curfew and backup reminder settings saved.', 'success');
+  };
+
+  const handleToggleSecurityMode = () => {
+    const nextVal = !Boolean(state.cfg.securityModeEnabled);
+    const ok = updateState((d) => {
+      d.cfg.securityModeEnabled = nextVal;
+      d.log.push({
+        t: new Date().toISOString(),
+        m: `Security Mode (High Alert) turned ${nextVal ? 'ON' : 'OFF'}`,
+        actor: 'Administrator',
+        cat: 'Security',
+      });
+    });
+    if (ok) {
+      notify(
+        nextVal
+          ? 'Security Mode activated — high-alert banner is now visible on gate scanners.'
+          : 'Security Mode deactivated — normal gate checks resumed.',
+        nextVal ? 'info' : 'success'
+      );
+    }
   };
 
   const handleRestoreFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -433,8 +502,128 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     e.target.value = '';
   };
 
+  const hasSubTabs = Boolean(greetingsContent || customizeContent);
+  const lastBackupStr = state.cfg.lastBackupDate || state.cfg.lastDl;
+
   return (
-    <div className="grid lg:grid-cols-12 gap-5 animate-view-in">
+    <div className="space-y-5 animate-view-in">
+      {hasSubTabs && (
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[var(--ui-surface-subtle)] border border-[var(--ui-border)]">
+          {(
+            [
+              { id: 'general', label: 'General & Security', icon: <SettingsIcon className="w-3.5 h-3.5" /> },
+              ...(greetingsContent
+                ? [{ id: 'greetings' as const, label: 'Greetings & Campaigns', icon: <Sparkles className="w-3.5 h-3.5" /> }]
+                : []),
+              ...(customizeContent
+                ? [{ id: 'customize' as const, label: 'Appearance & Profile', icon: <Palette className="w-3.5 h-3.5" /> }]
+                : []),
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setSection(item.id)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
+                currentSection === item.id
+                  ? 'bg-[var(--ui-surface)] text-[var(--ui-heading)] font-semibold shadow-sm'
+                  : 'text-[var(--ui-muted)] hover:text-[var(--ui-heading)]'
+              }`}
+            >
+              {item.icon}
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {currentSection === 'greetings' && greetingsContent && <div>{greetingsContent}</div>}
+      {currentSection === 'customize' && customizeContent && <div>{customizeContent}</div>}
+
+      {currentSection === 'general' && (
+    <div className="grid lg:grid-cols-12 gap-5">
+      {/* Visitor Curfew, Security Mode & Automated Backup Reminders */}
+      <div
+        className={`lg:col-span-12 rounded-xl border p-5 space-y-4 ${
+          state.cfg.securityModeEnabled
+            ? 'border-red-500/70 bg-red-50/70 dark:bg-red-950/30'
+            : 'bg-[var(--ui-surface)] border-[var(--ui-border)]'
+        }`}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <ShieldAlert
+                className={`w-4 h-4 ${
+                  state.cfg.securityModeEnabled ? 'text-red-600' : 'text-[var(--ui-accent)]'
+                }`}
+              />
+              <h3 className="text-sm font-semibold text-[var(--ui-heading)]">
+                Gate Security, Visitor Curfew &amp; Backup Reminders
+              </h3>
+              <StatusLabel tone={state.cfg.securityModeEnabled ? 'red' : 'green'}>
+                {state.cfg.securityModeEnabled ? 'Security Mode ON' : 'Normal Mode'}
+              </StatusLabel>
+            </div>
+            <p className="text-xs text-[var(--ui-muted)]">
+              Configure the visitor closing curfew and maximum stay limit enforced by red flashing alerts at the gate, plus scheduled JSON backup reminders.
+            </p>
+          </div>
+          <Button
+            variant={state.cfg.securityModeEnabled ? 'danger' : 'secondary'}
+            size="sm"
+            onClick={handleToggleSecurityMode}
+          >
+            <ShieldAlert className="w-3.5 h-3.5" />
+            {state.cfg.securityModeEnabled ? 'Deactivate Security Mode' : 'Activate Security Mode'}
+          </Button>
+        </div>
+
+        <div className="grid sm:grid-cols-3 gap-4">
+          <Field label="Visitor closing curfew (HH:mm)">
+            <input
+              type="time"
+              value={cfgCurfewTime}
+              onChange={(e) => setCfgCurfewTime(e.target.value)}
+              className={inputCls}
+            />
+          </Field>
+          <Field label="Max visit duration (hours)">
+            <input
+              type="number"
+              min={0.5}
+              max={24}
+              step={0.5}
+              value={cfgMaxVisitHours}
+              onChange={(e) => setCfgMaxVisitHours(e.target.value)}
+              className={inputCls}
+            />
+          </Field>
+          <Field label="Backup reminder every (days)">
+            <input
+              type="number"
+              min={1}
+              max={90}
+              value={cfgBackupDays}
+              onChange={(e) => setCfgBackupDays(e.target.value)}
+              className={inputCls}
+            />
+          </Field>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="text-xs text-[var(--ui-muted)]">
+            Last downloaded backup:{' '}
+            <span className="font-semibold text-[var(--ui-heading)] tabular-nums">
+              {lastBackupStr || 'Never'}
+            </span>
+          </div>
+          <Button variant="primary" size="sm" onClick={handleSaveSecurityAndBackup}>
+            Save security &amp; backup settings
+          </Button>
+        </div>
+      </div>
+
       {sampleSummary &&
         onOpenSampleResident &&
         onChangeSampleScenario &&
@@ -1516,6 +1705,8 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
           </div>
         </div>
       </div>
+    </div>
+      )}
     </div>
   );
 };

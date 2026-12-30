@@ -56,7 +56,7 @@ export default defineConfig(({command}) => {
                 cleanupOutdatedCaches: true,
                 globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
                 globIgnores: ['**/tenacity-hostel-source.zip', '**/assets/aistudio/*.html', '**/assets/aistudio/Paste_*'],
-                maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+                maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
                 runtimeCaching: [
                   {
                     urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

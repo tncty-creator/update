@@ -20,11 +20,14 @@ export function loadPersistedSession(): PersistedSession | null {
     const raw = localStorage.getItem(SESSION_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PersistedSession>;
-    if (parsed.role !== 'admin' && parsed.role !== 'student') return null;
+    if (parsed.role !== 'admin' && parsed.role !== 'student' && parsed.role !== 'staff') return null;
     if (parsed.role === 'student' && !parsed.id) return null;
+    if (parsed.role === 'staff' && !parsed.staffId) return null;
     return {
       role: parsed.role,
       id: parsed.id,
+      staffId: parsed.staffId,
+      permissions: Array.isArray(parsed.permissions) ? parsed.permissions : undefined,
       damagePopupShown: Boolean(parsed.damagePopupShown),
       verifiedFactors: parsed.verifiedFactors ?? 1,
       authMethod: parsed.authMethod === 'google' ? 'google' : 'local',
@@ -130,6 +133,32 @@ export function validateAndRestoreSession(params: {
         role: 'admin',
         verifiedFactors: persisted.verifiedFactors ?? 1,
         authMethod: persisted.authMethod,
+      },
+    };
+  }
+
+  if (persisted.role === 'staff') {
+    const staff = (state.staffAccounts || []).find((st) => st.id === persisted.staffId);
+    if (staff && !staff.active) {
+      return {
+        status: 'expired',
+        reason: 'Your staff account has been deactivated. Contact the hostel administrator.',
+      };
+    }
+    if (!cloudUser || !cloudUser.emailVerified) {
+      return {
+        status: 'expired',
+        reason: 'Your Google staff session ended. Tap Continue with Google to sign in again.',
+      };
+    }
+    return {
+      status: 'restored',
+      session: {
+        role: 'staff',
+        staffId: staff?.id || persisted.staffId,
+        permissions: staff?.permissions || persisted.permissions || [],
+        verifiedFactors: 1,
+        authMethod: 'google',
       },
     };
   }

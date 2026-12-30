@@ -59,6 +59,9 @@
         "planTimeframes": { "type": "object", "description": "Configurable due-date timeframes, grace days, and repeat reminder interval per payment plan." },
         "awardsEnabled": { "type": "boolean", "description": "Administrator master toggle for the End-of-Year Awards voting game." },
         "awardsTitle": { "type": "string", "maxLength": 120, "description": "Customizable title for current awards season." },
+        "awardsWelcomeMessage": { "type": "string", "maxLength": 600, "description": "Editable welcome tone message shown on the Annual Awards & Service Reviews dashboard." },
+        "awardsDeadline": { "type": "string", "maxLength": 32, "description": "Optional closing date or datetime (YYYY-MM-DD or YYYY-MM-DDTHH:mm) for annual awards nominations and voting." },
+        "winnersPublished": { "type": "boolean", "description": "Administrator go-ahead gate controlling whether prepared/computed award winners and winner cards are released to residents." },
         "serviceReviewsEnabled": { "type": "boolean", "description": "Administrator master toggle for accepting yearly hostel service reviews." },
         "serviceReviewsTitle": { "type": "string", "maxLength": 120, "description": "Customizable title for yearly service review round." },
         "semesterStatus": { "type": "string", "enum": ["active", "holiday"], "description": "Current hostel operational status: active semester or holiday period between semesters." },
@@ -69,6 +72,11 @@
         "rentalAdjustmentNotice": { "type": "string", "maxLength": 600, "description": "Administrator notice explaining rental rate adjustments shown to residents." },
         "academicYearLabel": { "type": "string", "maxLength": 32, "description": "Current academic year label (e.g. 2026/2027) spanning Semester 1 and Semester 2." },
         "semesterNumberInYear": { "type": "number", "description": "1 for First Semester, 2 for Second Semester within the academic year." },
+        "visitorCurfewTime": { "type": "string", "maxLength": 10, "description": "Hostel visitor curfew closing time in HH:mm format." },
+        "visitorMaxDurationHours": { "type": "number", "description": "Maximum authorized visit duration in hours." },
+        "securityModeEnabled": { "type": "boolean", "description": "Administrator high-alert security mode master toggle." },
+        "backupReminderDays": { "type": "number", "description": "Scheduled reminder interval in days for downloading full offline JSON backups." },
+        "lastBackupDate": { "type": "string", "maxLength": 24, "description": "ISO date of the most recent downloaded data backup." },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "shortName", "cur", "sem", "start", "end", "sid", "rS", "rD", "rM", "termsV", "updatedAt"]
@@ -508,6 +516,31 @@
       },
       "required": ["id", "recipientRole", "title", "body", "category", "read", "createdAt", "dedupeKey"]
     },
+    "PortalMessage": {
+      "title": "PortalMessage",
+      "description": "Two-way direct inbox message or official hostel announcement/update synced between Administrator and Resident portals.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "threadId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderRole": { "type": "string", "enum": ["admin", "resident"] },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "senderSid": { "type": "string", "maxLength": 32 },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "recipientRole": { "type": "string", "enum": ["admin", "resident", "all_residents"] },
+        "sid": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 200 },
+        "kind": { "type": "string", "enum": ["message", "update", "announcement"] },
+        "topic": { "type": "string", "maxLength": 60 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "readByAdmin": { "type": "boolean" },
+        "readByResident": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "threadId", "senderRole", "senderName", "recipientRole", "kind", "subject", "body", "readByAdmin", "readByResident", "createdAt"]
+    },
     "HostelEvent": {
       "title": "HostelEvent",
       "description": "Official hostel announcement, meeting, maintenance event, or verified university academic/exam date.",
@@ -560,7 +593,10 @@
         "description": { "type": "string", "maxLength": 300 },
         "icon": { "type": "string", "maxLength": 16 },
         "active": { "type": "boolean" },
-        "order": { "type": "number" }
+        "order": { "type": "number" },
+        "cardDesign": { "type": "string", "enum": ["crystal", "velvet", "executive", "custom"] },
+        "customTemplateBg": { "type": "string", "maxLength": 65000 },
+        "customTemplateLayout": { "type": "string", "enum": ["left", "center", "right"] }
       },
       "required": ["id", "title", "active"]
     },
@@ -599,6 +635,7 @@
         "votePercent": { "type": "number" },
         "totalCategoryVotes": { "type": "number" },
         "congratsMessage": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "prizeMessage": { "type": "string", "maxLength": 600, "description": "Optional separate message describing the physical award, prize, trophy, or collection details (kept separate from the winner card graphic)." },
         "semesterLabel": { "type": "string", "maxLength": 80 },
         "publishedAt": { "type": "string", "maxLength": 40 },
         "publishedBy": { "type": "string", "minLength": 1, "maxLength": 120 }
@@ -680,6 +717,267 @@
         "updatedAt": { "type": "string", "maxLength": 40 }
       },
       "required": ["id", "image", "active", "order", "updatedAt"]
+    },
+    "SponsorStatement": {
+      "title": "SponsorStatement",
+      "description": "Zero-PII, revocable, expiring read-only semester statement snapshot for parents and sponsors. Strictly excludes email, phone, address, DOB, and identity document details.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 20, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "hostelName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "hostelSlogan": { "type": "string", "maxLength": 200 },
+        "hostelLocation": { "type": "string", "maxLength": 200 },
+        "currency": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "semesterLabel": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "semesterStart": { "type": "string", "maxLength": 20 },
+        "semesterEnd": { "type": "string", "maxLength": 20 },
+        "receiptFooter": { "type": "string", "maxLength": 280 },
+        "paymentInstructions": { "type": "string", "maxLength": 600 },
+        "residentName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "residentCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "roomName": { "type": "string", "maxLength": 80 },
+        "planLabel": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["Paid up", "Credit", "Part paid", "Defaulter", "Former"] },
+        "since": { "type": "string", "maxLength": 20 },
+        "stayPeriodNote": { "type": "string", "maxLength": 120 },
+        "financials": { "type": "object" },
+        "schedule": { "type": "array" },
+        "receipts": { "type": "array" },
+        "damages": { "type": "array" },
+        "showDamages": { "type": "boolean" },
+        "showPaymentInstructions": { "type": "boolean" },
+        "noteToSponsor": { "type": "string", "maxLength": 240 },
+        "generatedBy": { "type": "string", "enum": ["resident", "admin"] },
+        "generatedAt": { "type": "string", "maxLength": 40 },
+        "expiresAt": { "type": "string", "maxLength": 40 },
+        "expiresAtMs": { "type": "number" },
+        "revoked": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "id",
+        "sid",
+        "hostelName",
+        "currency",
+        "semesterLabel",
+        "residentName",
+        "residentCode",
+        "status",
+        "financials",
+        "schedule",
+        "receipts",
+        "damages",
+        "showDamages",
+        "showPaymentInstructions",
+        "generatedBy",
+        "generatedAt",
+        "expiresAt",
+        "expiresAtMs",
+        "revoked",
+        "updatedAt"
+      ]
+    },
+    "NoticeboardPost": {
+      "title": "NoticeboardPost",
+      "description": "Moderated hostel community post for study groups, rideshares, moving-out marketplace items, or lost-and-found notices. No private account emails or IDs stored; contact phone is strictly opt-in.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["Study Group", "Rideshare", "For Sale", "Lost & Found"] },
+        "lostFoundKind": { "type": "string", "enum": ["Lost", "Found"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "authorRole": { "type": "string", "enum": ["resident", "admin"] },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "authorSid": { "type": "string", "maxLength": 128 },
+        "authorRoom": { "type": "string", "maxLength": 60 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "price": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 16 },
+        "eventDate": { "type": "string", "maxLength": 20 },
+        "eventTime": { "type": "string", "maxLength": 16 },
+        "location": { "type": "string", "maxLength": 120 },
+        "contactNote": { "type": "string", "maxLength": 140 },
+        "contactPhone": { "type": "string", "maxLength": 32 },
+        "photo": { "type": "string", "maxLength": 95000 },
+        "status": { "type": "string", "enum": ["Pending", "Approved", "Rejected", "Hidden"] },
+        "resolved": { "type": "boolean" },
+        "pinned": { "type": "boolean" },
+        "moderationNote": { "type": "string", "maxLength": 300 },
+        "moderatedBy": { "type": "string", "maxLength": 80 },
+        "moderatedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "id",
+        "category",
+        "title",
+        "body",
+        "authorRole",
+        "authorName",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PublicShowcase": {
+      "title": "PublicShowcase",
+      "description": "Zero-PII curated public showcase snapshot displayed before sign-in (Life at TNCTY).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["main"] },
+        "name": { "type": "string", "maxLength": 120 },
+        "shortName": { "type": "string", "maxLength": 32 },
+        "location": { "type": "string", "maxLength": 120 },
+        "slogan": { "type": "string", "maxLength": 200 },
+        "headline": { "type": "string", "maxLength": 160 },
+        "subheadline": { "type": "string", "maxLength": 320 },
+        "semesterLabel": { "type": "string", "maxLength": 80 },
+        "currency": { "type": "string", "maxLength": 16 },
+        "rateSingle": { "type": "number" },
+        "rateShared": { "type": "number" },
+        "rateMonthly": { "type": "number" },
+        "totalRooms": { "type": "number" },
+        "openBeds": { "type": "number" },
+        "contactWa": { "type": "string", "maxLength": 32 },
+        "referralEnabled": { "type": "boolean" },
+        "referralRewardText": { "type": "string", "maxLength": 240 },
+        "referralPriorityEnabled": { "type": "boolean" },
+        "services": { "type": "array", "maxItems": 12 },
+        "reviewSummary": { "type": "object" },
+        "highlights": { "type": "array", "maxItems": 10 },
+        "hiddenReviewIds": { "type": "array", "maxItems": 200 },
+        "hiddenDefaultSlideIds": { "type": "array", "maxItems": 20 },
+        "showReviewsSection": { "type": "boolean" },
+        "hiddenRatingMetrics": { "type": "array", "maxItems": 8 },
+        "excludedReviewIds": { "type": "array", "maxItems": 200 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": [
+        "id",
+        "name",
+        "headline",
+        "currency",
+        "rateSingle",
+        "rateShared",
+        "rateMonthly",
+        "totalRooms",
+        "openBeds",
+        "referralEnabled",
+        "services",
+        "reviewSummary",
+        "highlights",
+        "updatedAt"
+      ]
+    },
+    "ShowcaseSlide": {
+      "title": "ShowcaseSlide",
+      "description": "Public customizable hostel gallery slide managed by administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "image": { "type": "string", "maxLength": 125000 },
+        "title": { "type": "string", "maxLength": 120 },
+        "subtitle": { "type": "string", "maxLength": 260 },
+        "tag": { "type": "string", "maxLength": 60 },
+        "active": { "type": "boolean" },
+        "order": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "image", "active", "order", "updatedAt"]
+    },
+    "PublicBooking": {
+      "title": "PublicBooking",
+      "description": "Public room booking or waitlist inquiry submitted from Life at TNCTY with optional referral code.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 140 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 160 },
+        "cat": { "type": "string", "enum": ["Student", "Non-student resident"] },
+        "roomPref": { "type": "string", "enum": ["Single", "Shared", "Monthly", "Waitlist"] },
+        "moveInTerm": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 800 },
+        "referralCode": { "type": "string", "maxLength": 24, "pattern": "^[A-Z0-9-]{3,24}$" },
+        "source": { "type": "string", "enum": ["showcase"] },
+        "date": { "type": "string", "maxLength": 20 },
+        "st": { "type": "string", "enum": ["New", "Under Review", "Approved", "Rejected", "Admitted"] },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "name", "phone", "cat", "roomPref", "source", "date", "st", "createdAt"]
+    },
+    "StaffAccount": {
+      "title": "StaffAccount",
+      "description": "Administrator-managed staff portal account (security guard, caretaker, maintenance, etc.) with explicit module permissions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "roleLabel": { "type": "string", "enum": ["Security Guard", "Caretaker", "Maintenance", "Front Desk", "Custom"] },
+        "username": { "type": "string", "maxLength": 60 },
+        "passwordHash": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 200 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "permissions": { "type": "array", "maxItems": 10 },
+        "active": { "type": "boolean" },
+        "mustChangePassword": { "type": "boolean" },
+        "lastLoginAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "name", "roleLabel", "username", "passwordHash", "permissions", "active", "createdAt", "updatedAt"]
+    },
+    "StaffLink": {
+      "title": "StaffLink",
+      "description": "Verified UID-to-StaffAccount binding used by Firestore rules to verify staff permissions without privilege escalation.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "staffId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["uid", "staffId", "email", "updatedAt"]
+    },
+    "VisitorPass": {
+      "title": "VisitorPass",
+      "description": "Single-use resident-issued visitor gate pass QR code supporting one check-in and one check-out.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 24 },
+        "sid": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 200 },
+        "hostName": { "type": "string", "maxLength": 140 },
+        "hostCode": { "type": "string", "maxLength": 40 },
+        "hostRoom": { "type": "string", "maxLength": 60 },
+        "visitorName": { "type": "string", "maxLength": 140 },
+        "visitorCategory": { "type": "string", "enum": ["Male Visitor", "Female Visitor", "Family / Parent", "Delivery", "Service / Technician", "Other"] },
+        "visitorRelationship": { "type": "string", "maxLength": 60 },
+        "visitorPhone": { "type": "string", "maxLength": 32 },
+        "purpose": { "type": "string", "maxLength": 240 },
+        "validDate": { "type": "string", "maxLength": 20 },
+        "validFrom": { "type": "string", "maxLength": 10 },
+        "validUntil": { "type": "string", "maxLength": 10 },
+        "status": { "type": "string", "enum": ["Active", "Checked In", "Used", "Revoked", "Expired"] },
+        "checkInAt": { "type": "string", "maxLength": 40 },
+        "checkInByStaffId": { "type": "string", "maxLength": 128 },
+        "checkInByName": { "type": "string", "maxLength": 120 },
+        "checkOutAt": { "type": "string", "maxLength": 40 },
+        "checkOutByStaffId": { "type": "string", "maxLength": 128 },
+        "checkOutByName": { "type": "string", "maxLength": 120 },
+        "gateNote": { "type": "string", "maxLength": 400 },
+        "revokedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["id", "code", "sid", "hostName", "visitorName", "visitorCategory", "validDate", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -783,6 +1081,10 @@
       "schema": { "$ref": "#/entities/AppNotification" },
       "description": "Persistent role-scoped notifications."
     },
+    "/portalMessages/{msgId}": {
+      "schema": { "$ref": "#/entities/PortalMessage" },
+      "description": "Direct messages, conversation threads, and hostel updates/announcements stored in portal inboxes."
+    },
     "/hostelEvents/{eventId}": {
       "schema": { "$ref": "#/entities/HostelEvent" },
       "description": "Official hostel calendar and academic calendar events."
@@ -814,6 +1116,38 @@
     "/slides/{slideId}": {
       "schema": { "$ref": "#/entities/BannerSlide" },
       "description": "Editable banner slideshow items managed by administrators and displayed to verified residents."
+    },
+    "/sponsorStatements/{token}": {
+      "schema": { "$ref": "#/entities/SponsorStatement" },
+      "description": "Revocable, expiring, zero-PII read-only semester statement snapshots shareable with parents or sponsors via an unguessable token URL. Public get is allowed only when revoked is false and expiresAtMs is in the future; public list is disabled."
+    },
+    "/noticeboardPosts/{postId}": {
+      "schema": { "$ref": "#/entities/NoticeboardPost" },
+      "description": "Moderated community noticeboard posts (study groups, rideshares, marketplace items, lost-and-found). Verified residents read only Approved posts and their own posts; administrators moderate Pending, Rejected, and Hidden posts."
+    },
+    "/publicShowcase/{docId}": {
+      "schema": { "$ref": "#/entities/PublicShowcase" },
+      "description": "Public zero-PII showcase snapshot (Life at TNCTY) readable before sign-in."
+    },
+    "/publicSlides/{slideId}": {
+      "schema": { "$ref": "#/entities/ShowcaseSlide" },
+      "description": "Customizable public hostel slideshow photos managed by administrators."
+    },
+    "/publicBookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/PublicBooking" },
+      "description": "Room booking and waitlist inquiries submitted from the public showcase (create-only for visitors, admin-only reads)."
+    },
+    "/staffAccounts/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffAccount" },
+      "description": "Administrator-managed staff portal accounts and assigned module permissions."
+    },
+    "/staffLinks/{staffUid}": {
+      "schema": { "$ref": "#/entities/StaffLink" },
+      "description": "Verified Auth UID binding to an active StaffAccount for permission checks."
+    },
+    "/visitorPasses/{passId}": {
+      "schema": { "$ref": "#/entities/VisitorPass" },
+      "description": "One-off resident-generated visitor gate pass QR codes checked in and out once by security staff or administrators."
     }
   }
 }

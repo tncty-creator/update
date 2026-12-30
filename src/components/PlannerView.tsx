@@ -11,6 +11,7 @@ import {
   Bell,
 } from 'lucide-react';
 import { addDays, addMonths, fmtMoney, today, uid } from '../lib/constants';
+import { isBirthdayOnDate } from '../lib/notifications';
 import { getTimeframedSchedule } from '../lib/paymentTimeframes';
 import type {
   HostelState,
@@ -20,7 +21,7 @@ import type {
   Resident,
   SyncOutcome,
 } from '../types';
-import { Button, EmptyState, Field, Modal, StatusLabel, inputCls } from './ui';
+import { BackButton, Button, EmptyState, Field, Modal, StatusLabel, inputCls } from './ui';
 
 const KINDS: PlannerItemKind[] = [
   'To-Do',
@@ -227,7 +228,8 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
       (e) => e.date === iso || (e.endDate && iso >= e.date && iso <= e.endDate)
     );
     const rents = rentSchedule.filter((r) => r.date === iso);
-    return { personal, events, rents };
+    const isBirthday = isBirthdayOnDate(resident.dob, iso);
+    return { personal, events, rents, isBirthday };
   };
 
   const filteredList = useMemo(() => {
@@ -239,7 +241,7 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
   const selectedDayData = dayEntries(selectedDate);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 animate-view-in">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
@@ -298,6 +300,15 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
         ) : null}
       </div>
 
+      {viewMode !== 'month' && (
+        <div className="flex items-center justify-between gap-3 animate-slide-left">
+          <BackButton onClick={() => setViewMode('month')} label="Back to Month View" />
+          <span className="text-xs text-slate-500 dark:text-slate-400 capitalize">
+            {viewMode === 'list' ? 'Tasks & Notes' : `${viewMode} view`}
+          </span>
+        </div>
+      )}
+
       {viewMode === 'month' && (
         <div className="grid gap-4 lg:grid-cols-3">
           <div className="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-4">
@@ -334,6 +345,11 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
                       {cell.day}
                     </div>
                     <div className="space-y-0.5 mt-1">
+                      {d.isBirthday && (
+                        <div className="truncate rounded bg-[#C6A15B] text-[#0D2F2D] px-1 py-0.5 text-[9px] font-bold">
+                          🎂 My Birthday
+                        </div>
+                      )}
                       {d.rents.map((r, i) => (
                         <div
                           key={`r_${i}`}
@@ -379,6 +395,16 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
                 <Plus size={13} /> Add
               </Button>
             </div>
+            {selectedDayData.isBirthday && (
+              <div className="rounded-xl border border-[#C6A15B]/70 bg-gradient-to-r from-[#FCF7EC] to-[#EFF7F5] dark:from-[#2C2412] dark:to-[#112F2C] p-3 text-xs">
+                <p className="font-bold text-[#8A641E] dark:text-[#F5D06B]">
+                  🎉 Happy Birthday, {resident.preferredName || resident.name.split(' ')[0]}!
+                </p>
+                <p className="text-slate-700 dark:text-slate-200 mt-0.5">
+                  Wishing you a wonderful birthday from {state.cfg.name || 'TENACITY Hostel'}!
+                </p>
+              </div>
+            )}
             {selectedDayData.rents.map((r, i) => (
               <div
                 key={i}
@@ -447,7 +473,8 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
                 {item.details && <p className="text-slate-600 dark:text-slate-300 pl-6">{item.details}</p>}
               </div>
             ))}
-            {selectedDayData.rents.length === 0 &&
+            {!selectedDayData.isBirthday &&
+              selectedDayData.rents.length === 0 &&
               selectedDayData.events.length === 0 &&
               selectedDayData.personal.length === 0 && (
                 <p className="text-xs text-slate-400 py-4 text-center">
@@ -514,6 +541,11 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
               <Plus size={14} /> Add for {selectedDate}
             </Button>
           </div>
+          {selectedDayData.isBirthday && (
+            <div className="rounded-xl border border-[#C6A15B]/70 bg-gradient-to-r from-[#FCF7EC] to-[#EFF7F5] dark:from-[#2C2412] dark:to-[#112F2C] p-3 text-xs">
+              <strong>🎂 Happy Birthday!</strong> Best wishes from {state.cfg.name || 'TENACITY Hostel'} on your special day!
+            </div>
+          )}
           {selectedDayData.rents.map((r, i) => (
             <div key={i} className="rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 p-3 text-xs">
               <strong>Rent Deadline:</strong> {r.label} — {fmtMoney(r.amount, state.cfg.cur)} ({r.period})
@@ -528,7 +560,7 @@ export const PlannerView: React.FC<PlannerViewProps> = ({
               {ev.description && <p className="text-slate-600 dark:text-slate-300 mt-1">{ev.description}</p>}
             </div>
           ))}
-          {selectedDayData.personal.length === 0 && selectedDayData.events.length === 0 && selectedDayData.rents.length === 0 ? (
+          {!selectedDayData.isBirthday && selectedDayData.personal.length === 0 && selectedDayData.events.length === 0 && selectedDayData.rents.length === 0 ? (
             <EmptyState
               title={`No items for ${selectedDate}`}
               description="Add study blocks, assignments, exams, or personal reminders."
